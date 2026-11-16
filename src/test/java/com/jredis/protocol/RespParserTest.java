@@ -1,0 +1,130 @@
+package com.jredis.protocol;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+public class RespParserTest {
+
+    @Test
+    @DisplayName("Parse simple strings")
+    void testSimpleString() {
+        ByteBuffer buf = ByteBuffer.wrap("+OK\r\n+PONG\r\n".getBytes(StandardCharsets.UTF_8));
+        RespValue val1 = RespParser.parse(buf);
+        assertNotNull(val1);
+        assertEquals(RespType.SIMPLE_STRING, val1.getType());
+        assertEquals("OK", val1.asString());
+
+        RespValue val2 = RespParser.parse(buf);
+        assertNotNull(val2);
+        assertEquals(RespType.SIMPLE_STRING, val2.getType());
+        assertEquals("PONG", val2.asString());
+    }
+
+    @Test
+    @DisplayName("Parse error strings")
+    void testError() {
+        ByteBuffer buf = ByteBuffer.wrap("-ERR unknown command\r\n".getBytes(StandardCharsets.UTF_8));
+        RespValue val = RespParser.parse(buf);
+        assertNotNull(val);
+        assertEquals(RespType.ERROR, val.getType());
+        assertEquals("ERR unknown command", val.asString());
+    }
+
+    @Test
+    @DisplayName("Parse integers")
+    void testInteger() {
+        ByteBuffer buf = ByteBuffer.wrap(":1000\r\n:0\r\n:-42\r\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(1000L, RespParser.parse(buf).asLong());
+        assertEquals(0L, RespParser.parse(buf).asLong());
+        assertEquals(-42L, RespParser.parse(buf).asLong());
+    }
+
+    @Test
+    @DisplayName("Parse bulk strings")
+    void testBulkString() {
+        ByteBuffer buf = ByteBuffer.wrap("$6\r\nfoobar\r\n$0\r\n\r\n$-1\r\n".getBytes(StandardCharsets.UTF_8));
+
+        RespValue val1 = RespParser.parse(buf);
+        assertNotNull(val1);
+        assertEquals("foobar", val1.asString());
+        assertEquals(6, val1.asBytes().length);
+
+        RespValue val2 = RespParser.parse(buf);
+        assertNotNull(val2);
+        assertEquals("", val2.asString());
+        assertEquals(0, val2.asBytes().length);
+
+        RespValue val3 = RespParser.parse(buf);
+        assertNotNull(val3);
+        assertTrue(val3.isNull());
+    }
+
+    @Test
+    @DisplayName("Parse arrays and nested structures")
+    void testArray() {
+        String raw = "*2\r\n$3\r\nfoo\r\n$3\r\nbar\r\n*0\r\n*-1\r\n";
+        ByteBuffer buf = ByteBuffer.wrap(raw.getBytes(StandardCharsets.UTF_8));
+
+        RespValue val1 = RespParser.parse(buf);
+        assertNotNull(val1);
+        assertEquals(RespType.ARRAY, val1.getType());
+        List<RespValue> items = val1.asArray();
+        assertEquals(2, items.size());
+        assertEquals("foo", items.get(0).asString());
+        assertEquals("bar", items.get(1).asString());
+
+        RespValue val2 = RespParser.parse(buf);
+        assertNotNull(val2);
+        assertEquals(0, val2.asArray().size());
+
+        RespValue val3 = RespParser.parse(buf);
+        assertNotNull(val3);
+        assertTrue(val3.isNull());
+    }
+
+    @Test
+    @DisplayName("Streaming partial packet parsing")
+    void testPartialPacket() {
+        ByteBuffer buf = ByteBuffer.allocate(100);
+        buf.put("*2\r\n$3\r\nfo".getBytes(StandardCharsets.UTF_8));
+        buf.flip();
+
+        // Incomplete: should return null and reset buffer position
+        assertNull(RespParser.parse(buf));
+        assertEquals(0, buf.position());
+
+        // Append remaining bytes
+        buf.compact();
+        buf.put("o\r\n$3\r\nbar\r\n".getBytes(StandardCharsets.UTF_8));
+        buf.flip();
+
+        RespValue val = RespParser.parse(buf);
+        assertNotNull(val);
+        assertEquals(2, val.asArray().size());
+        assertEquals("foo", val.asArray().get(0).asString());
+        assertEquals("bar", val.asArray().get(1).asString());
+    }
+
+    @Test
+    @DisplayName("Inline commands parsing")
+    void testInlineCommand() {
+        ByteBuffer buf = ByteBuffer.wrap("PING\r\nSET mykey \"hello world\"\r\n".getBytes(StandardCharsets.UTF_8));
+
+        RespValue val1 = RespParser.parse(buf);
+        assertNotNull(val1);
+        assertEquals(RespType.ARRAY, val1.getType());
+        assertEquals("PING", val1.asArray().get(0).asString());
+
+        RespValue val2 = RespParser.parse(buf);
+        assertNotNull(val2);
+        assertEquals(3, val2.asArray().size());
+        assertEquals("SET", val2.asArray().get(0).asString());
+        assertEquals("mykey", val2.asArray().get(1).asString());
+        assertEquals("hello world", val2.asArray().get(2).asString());
+    }
+}
