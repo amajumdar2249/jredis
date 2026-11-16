@@ -6,219 +6,205 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * High-performance, streaming non-blocking parser for RESP2 protocol.
- * Capable of parsing partial packets and handling command pipelining.
- * Also supports inline commands for telnet / raw socket compatibility.
+ * High-performance streaming parser for the RESP2 (REdis Serialization Protocol)
+ * and legacy inline Redis commands.
+ *
+ * Designed for non-blocking Java NIO socket channels. If a ByteBuffer contains
+ * a partial packet, the parser restores the buffer position and returns {@code null},
+ * allowing the caller to read more bytes into the buffer and retry.
  */
-public class RespParser {
+public final class RespParser {
+
+    private static final byte CR = '\r';
+    private static final byte LF = '\n';
+
+    private RespParser() {
+    }
 
     /**
-     * Parses the next complete RespValue from the provided ByteBuffer.
-     * If the buffer does not contain a complete value, resets the buffer's position
-     * to the start of this parse attempt and returns null.
+     * Parses the next {@link RespValue} from the provided {@link ByteBuffer}.
      *
-     * @param buffer the readable ByteBuffer
-     * @return the parsed RespValue, or null if more data is required
+     * @param buf the buffer containing incoming network bytes.
+     * @return the parsed {@link RespValue}, or {@code null} if the buffer does not
+     *         yet contain a full, well-formed RESP packet.
      */
-    public static RespValue parse(ByteBuffer buffer) {
-        if (buffer == null || !buffer.hasRemaining()) {
+    public static RespValue parse(ByteBuffer buf) {
+        if (buf == null || !buf.hasRemaining()) {
             return null;
         }
 
-        int startPos = buffer.position();
-        byte prefixByte = buffer.get();
-        char prefix = (char) prefixByte;
+        int mark = buf.position();
+        byte prefix = buf.get();
 
-        switch (prefix) {
-            case '+': { // Simple String
-                String line = readLine(buffer);
-                if (line == null) {
-                    buffer.position(startPos);
-                    return null;
-                }
-                return RespValue.simpleString(line);
+        try {
+            switch (prefix) {
+                case '+': // Simple String
+                    return parseSimpleString(buf, mark);
+                case '-': // Error
+                    return parseError(buf, mark);
+                case ':': // Integer
+                    return parseInteger(buf, mark);
+                case '$': // Bulk String
+                    return parseBulkString(buf, mark);
+                case '*': // Array
+                    return parseArray(buf, mark);
+                default:
+                    // Fall back to inline command parser (e.g. "PING\r\n")
+                    buf.position(mark);
+                    return parseInlineCommand(buf, mark);
             }
-            case '-': { // Error
-                String line = readLine(buffer);
-                if (line == null) {
-                    buffer.position(startPos);
-                    return null;
-                }
-                return RespValue.error(line);
-            }
-            case ':': { // Integer
-                String line = readLine(buffer);
-                if (line == null) {
-                    buffer.position(startPos);
-                    return null;
-                }
-                try {
-                    long val = Long.parseLong(line);
-                    return RespValue.integer(val);
-                } catch (NumberFormatException e) {
-                    buffer.position(startPos);
-                    throw new IllegalArgumentException("Invalid RESP integer: " + line, e);
-                }
-            }
-            case '$': { // Bulk String
-                String line = readLine(buffer);
-                if (line == null) {
-                    buffer.position(startPos);
-                    return null;
-                }
-                int len;
-                try {
-                    len = Integer.parseInt(line);
-                } catch (NumberFormatException e) {
-                    buffer.position(startPos);
-                    throw new IllegalArgumentException("Invalid RESP bulk string length: " + line, e);
-                }
-
-                if (len == -1) {
-                    return RespValue.nullBulkString();
-                }
-                if (len < -1) {
-                    buffer.position(startPos);
-                    throw new IllegalArgumentException("Negative RESP bulk string length: " + len);
-                }
-
-                // Needs len bytes + 2 bytes for \r\n
-                if (buffer.remaining() < len + 2) {
-                    buffer.position(startPos);
-                    return null;
-                }
-
-                byte[] data = new byte[len];
-                buffer.get(data);
-
-                byte cr = buffer.get();
-                byte lf = buffer.get();
-                if (cr != '\r' || lf != '\n') {
-                    buffer.position(startPos);
-                    throw new IllegalArgumentException("Expected CRLF after bulk string payload");
-                }
-
-                return RespValue.bulkString(data);
-            }
-            case '*': { // Array
-                String line = readLine(buffer);
-                if (line == null) {
-                    buffer.position(startPos);
-                    return null;
-                }
-                int count;
-                try {
-                    count = Integer.parseInt(line);
-                } catch (NumberFormatException e) {
-                    buffer.position(startPos);
-                    throw new IllegalArgumentException("Invalid RESP array count: " + line, e);
-                }
-
-                if (count == -1) {
-                    return RespValue.nullArray();
-                }
-                if (count == 0) {
-                    return RespValue.emptyArray();
-                }
-                if (count < -1) {
-                    buffer.position(startPos);
-                    throw new IllegalArgumentException("Negative RESP array count: " + count);
-                }
-
-                List<RespValue> elements = new ArrayList<>(count);
-                for (int i = 0; i < count; i++) {
-                    RespValue elem = parse(buffer);
-                    if (elem == null) {
-                        // Incomplete array payload: rewind to the start of the array
-                        buffer.position(startPos);
-                        return null;
-                    }
-                    elements.add(elem);
-                }
-                return RespValue.array(elements);
-            }
-            default: {
-                // Inline command fallback (e.g. "PING\r\n" or "SET a b\r\n")
-                buffer.position(startPos);
-                String line = readLine(buffer);
-                if (line == null) {
-                    buffer.position(startPos);
-                    return null;
-                }
-                String trimmed = line.trim();
-                if (trimmed.isEmpty()) {
-                    // Empty inline command, retry next
-                    return parse(buffer);
-                }
-                String[] tokens = splitInlineCommand(trimmed);
-                List<RespValue> elements = new ArrayList<>(tokens.length);
-                for (String token : tokens) {
-                    elements.add(RespValue.bulkString(token));
-                }
-                return RespValue.array(elements);
-            }
-        }
-    }
-
-    /**
-     * Reads a line ending with \r\n or \n from the buffer without moving position if line is incomplete.
-     */
-    private static String readLine(ByteBuffer buffer) {
-        int initialPos = buffer.position();
-        int limit = buffer.limit();
-        int endPos = -1;
-        boolean hasCr = false;
-
-        for (int i = initialPos; i < limit; i++) {
-            byte b = buffer.get(i);
-            if (b == '\n') {
-                endPos = i;
-                if (i > initialPos && buffer.get(i - 1) == '\r') {
-                    hasCr = true;
-                }
-                break;
-            }
-        }
-
-        if (endPos == -1) {
+        } catch (IncompletePacketException e) {
+            buf.position(mark);
             return null;
         }
-
-        int length = hasCr ? (endPos - 1 - initialPos) : (endPos - initialPos);
-        byte[] lineBytes = new byte[length];
-        buffer.get(lineBytes);
-
-        // Skip the newline bytes
-        if (hasCr) {
-            buffer.get(); // \r
-            buffer.get(); // \n
-        } else {
-            buffer.get(); // \n
-        }
-
-        return new String(lineBytes, StandardCharsets.UTF_8);
     }
 
-    /**
-     * Splits an inline command string by whitespace, respecting simple quoted strings.
-     */
-    private static String[] splitInlineCommand(String line) {
+    private static RespValue parseSimpleString(ByteBuffer buf, int mark) throws IncompletePacketException {
+        String line = readLine(buf);
+        return RespValue.simpleString(line);
+    }
+
+    private static RespValue parseError(ByteBuffer buf, int mark) throws IncompletePacketException {
+        String line = readLine(buf);
+        return RespValue.error(line);
+    }
+
+    private static RespValue parseInteger(ByteBuffer buf, int mark) throws IncompletePacketException {
+        String line = readLine(buf);
+        try {
+            long val = Long.parseLong(line);
+            return RespValue.integer(val);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Protocol error: invalid integer " + line);
+        }
+    }
+
+    private static RespValue parseBulkString(ByteBuffer buf, int mark) throws IncompletePacketException {
+        String lengthLine = readLine(buf);
+        int length;
+        try {
+            length = Integer.parseInt(lengthLine);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Protocol error: invalid bulk string length " + lengthLine);
+        }
+
+        if (length == -1) {
+            return RespValue.nullBulkString();
+        }
+
+        if (length < 0) {
+            throw new IllegalArgumentException("Protocol error: negative bulk string length " + length);
+        }
+
+        // Need `length` bytes + 2 bytes for \r\n
+        if (buf.remaining() < length + 2) {
+            throw new IncompletePacketException();
+        }
+
+        byte[] data = new byte[length];
+        buf.get(data);
+
+        byte cr = buf.get();
+        byte lf = buf.get();
+        if (cr != CR || lf != LF) {
+            throw new IllegalArgumentException("Protocol error: missing CRLF after bulk string data");
+        }
+
+        return RespValue.bulkString(data);
+    }
+
+    private static RespValue parseArray(ByteBuffer buf, int mark) throws IncompletePacketException {
+        String countLine = readLine(buf);
+        int count;
+        try {
+            count = Integer.parseInt(countLine);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Protocol error: invalid array count " + countLine);
+        }
+
+        if (count == -1) {
+            return RespValue.nullArray();
+        }
+
+        if (count < 0) {
+            throw new IllegalArgumentException("Protocol error: negative array count " + count);
+        }
+
+        List<RespValue> elements = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            RespValue elem = parse(buf);
+            if (elem == null) {
+                throw new IncompletePacketException();
+            }
+            elements.add(elem);
+        }
+
+        return RespValue.array(elements);
+    }
+
+    private static RespValue parseInlineCommand(ByteBuffer buf, int mark) throws IncompletePacketException {
+        String line = readLine(buf);
+        List<String> tokens = parseInlineTokens(line);
+        if (tokens.isEmpty()) {
+            return RespValue.emptyArray();
+        }
+
+        List<RespValue> elements = new ArrayList<>(tokens.size());
+        for (String token : tokens) {
+            elements.add(RespValue.bulkString(token));
+        }
+
+        return RespValue.array(elements);
+    }
+
+    private static String readLine(ByteBuffer buf) throws IncompletePacketException {
+        int start = buf.position();
+        boolean foundCr = false;
+
+        while (buf.hasRemaining()) {
+            byte b = buf.get();
+            if (b == CR) {
+                foundCr = true;
+            } else if (b == LF && foundCr) {
+                int end = buf.position() - 2;
+                int len = end - start;
+                byte[] lineBytes = new byte[len];
+                buf.position(start);
+                buf.get(lineBytes);
+                buf.position(end + 2); // Skip \r\n
+                return new String(lineBytes, StandardCharsets.UTF_8);
+            } else {
+                foundCr = false;
+            }
+        }
+
+        throw new IncompletePacketException();
+    }
+
+    private static List<String> parseInlineTokens(String line) {
         List<String> tokens = new ArrayList<>();
+        if (line == null || line.isBlank()) {
+            return tokens;
+        }
+
         StringBuilder current = new StringBuilder();
-        boolean inQuote = false;
-        char quoteChar = 0;
+        boolean inQuotes = false;
+        char quoteChar = '"';
 
         for (int i = 0; i < line.length(); i++) {
             char c = line.charAt(i);
-            if (inQuote) {
+
+            if (inQuotes) {
                 if (c == quoteChar) {
-                    inQuote = false;
+                    inQuotes = false;
+                } else if (c == '\\' && i + 1 < line.length()) {
+                    current.append(line.charAt(++i));
                 } else {
                     current.append(c);
                 }
             } else {
-                if (c == '\'' || c == '"') {
-                    inQuote = true;
+                if (c == '"' || c == '\'') {
+                    inQuotes = true;
                     quoteChar = c;
                 } else if (Character.isWhitespace(c)) {
                     if (current.length() > 0) {
@@ -230,9 +216,14 @@ public class RespParser {
                 }
             }
         }
+
         if (current.length() > 0) {
             tokens.add(current.toString());
         }
-        return tokens.toArray(new String[0]);
+
+        return tokens;
+    }
+
+    private static class IncompletePacketException extends Exception {
     }
 }
