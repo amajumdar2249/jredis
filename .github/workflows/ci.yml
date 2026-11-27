@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
+    branches: [main, master]
 
 jobs:
   unit-tests:
@@ -53,7 +53,19 @@ jobs:
           tags: jredis:latest
       - name: Verify Container Startup
         run: |
-          docker run -d --name jredis-test -p 6379:6379 jredis:latest
-          sleep 3
-          docker logs jredis-test
-          docker stop jredis-test
+          docker run -d --name jredis-test -p 127.0.0.1:6379:6379 jredis:latest
+          trap 'docker logs jredis-test || true; docker rm -f jredis-test || true' EXIT
+          python3 -c '
+          import socket, time, sys
+          for _ in range(30):
+              try:
+                  with socket.create_connection(("127.0.0.1", 6379), timeout=1.0) as s:
+                      s.sendall(b"*1\r\n$4\r\nPING\r\n")
+                      resp = s.recv(64)
+                      assert resp == b"+PONG\r\n", f"Unexpected PING reply: {resp!r}"
+                      print("Container PING check passed:", resp)
+                      sys.exit(0)
+              except Exception:
+                  time.sleep(0.5)
+          sys.exit(1)
+          '

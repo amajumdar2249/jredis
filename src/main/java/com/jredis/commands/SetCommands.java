@@ -24,6 +24,14 @@ public class SetCommands {
         if (args.size() < 3) {
             return RespValue.error("ERR wrong number of arguments for 'sadd' command");
         }
+        if (args.get(1).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
+        for (int i = 2; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
@@ -36,9 +44,6 @@ public class SetCommands {
         Set<ByteArrayWrapper> set = obj.asSet();
         int added = 0;
         for (int i = 2; i < args.size(); i++) {
-            if (args.get(i).isNull()) {
-                return RespValue.error("ERR syntax error");
-            }
             if (set.add(args.get(i).asWrapper())) {
                 added++;
             }
@@ -195,7 +200,8 @@ public class SetCommands {
         }
 
         int start = (int) cursor;
-        int end = (int) Math.min((long) total, start + count);
+        int limit = (int) Math.min(count, (long) total - start);
+        int end = start + limit;
         boolean matchAll = matchPattern == null || (matchPattern.length == 1 && matchPattern[0] == '*');
 
         List<RespValue> items = new ArrayList<>();

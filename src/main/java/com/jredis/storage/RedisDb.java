@@ -307,7 +307,7 @@ public class RedisDb {
 
     public void incrementCommandsProcessed() {
         totalCommandsProcessed.incrementAndGet();
-        long bucketEpoch = System.nanoTime() / OPS_BUCKET_NANOS;
+        long bucketEpoch = Math.floorDiv(System.nanoTime(), OPS_BUCKET_NANOS);
         int slot = (int) Math.floorMod(bucketEpoch, OPS_BUCKETS);
         if (opsBucketEpoch[slot] != bucketEpoch) {
             opsBucketEpoch[slot] = bucketEpoch;
@@ -322,7 +322,7 @@ public class RedisDb {
     }
 
     public long getInstantaneousOpsPerSec() {
-        long currentEpoch = System.nanoTime() / OPS_BUCKET_NANOS;
+        long currentEpoch = Math.floorDiv(System.nanoTime(), OPS_BUCKET_NANOS);
         long sum = 0L;
         for (int i = 0; i < OPS_BUCKETS; i++) {
             long diff = currentEpoch - opsBucketEpoch[i];

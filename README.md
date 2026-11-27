@@ -13,6 +13,18 @@ An independent, **zero-dependency** implementation of a Redis-compatible server 
 
 To understand, by building it, how an in-memory database works: non-blocking I/O, gathering socket writes, protocol framing over a byte stream, expiry algorithms, crash recovery via AOF, and the trade-offs of a single-threaded execution model.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    Clients[TCP Clients] -->|RESP2 / Inline| Loop[Single-Threaded NIO Selector Loop]
+    Loop --> Parser[Streaming RespParser]
+    Parser --> Registry[CommandRegistry & Tx Queue]
+    Registry --> Store[(RedisDb + ExpireIndex / KeyIndex)]
+    Registry -->|Relative TTL -> PEXPIREAT| AOF[AofManager FileChannel]
+    Registry -->|Latency & Cron| Obs[SlowLog & Java 25 JFR]
+```
+
 ## Features
 
 - **Single-threaded NIO event loop** (level-triggered `Selector`), commands execute serially without locks
@@ -28,8 +40,8 @@ To understand, by building it, how an in-memory database works: non-blocking I/O
 ## Quickstart
 
 ```bash
-./gradlew test        # unit + integration tests (79 JUnit 5 tests)
-python tests/integration_test.py # E2E socket tests (114 assertions)
+./gradlew test        # unit + integration tests (84 JUnit 5 tests)
+python tests/integration_test.py # E2E socket tests (127 assertions)
 ./gradlew run         # starts on 127.0.0.1:6379
 ./gradlew generateCommandDocs    # regenerates docs/COMMANDS.md
 ```

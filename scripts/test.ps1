@@ -7,12 +7,14 @@ Write-Host "=============================================" -ForegroundColor Cyan
 Write-Host " 1. Running JUnit 5 Unit & Integration Tests " -ForegroundColor Cyan
 Write-Host "=============================================" -ForegroundColor Cyan
 
-& "$rootDir\gradlew.bat" test
+& "$rootDir\gradlew.bat" test jar
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "`n=============================================" -ForegroundColor Cyan
 Write-Host " 2. Running Python E2E Integration Suite     " -ForegroundColor Cyan
 Write-Host "=============================================" -ForegroundColor Cyan
 
 & python "$rootDir\tests\integration_test.py"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "`n==> ALL TESTS COMPLETED SUCCESSFULLY!" -ForegroundColor Green

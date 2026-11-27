@@ -78,10 +78,14 @@ public class ServerCommands {
         if (args.size() < 2) {
             return RespValue.error("ERR wrong number of arguments for 'client' command");
         }
-        String sub = args.get(1).asString().toUpperCase();
+        String rawSub = args.get(1).asString();
+        if (rawSub == null) {
+            return RespValue.error("ERR syntax error");
+        }
+        String sub = rawSub.toUpperCase();
         switch (sub) {
             case "SETNAME":
-                if (args.size() != 3) {
+                if (args.size() != 3 || args.get(2).isNull()) {
                     return RespValue.error("ERR syntax error");
                 }
                 if (client != null) {
@@ -168,7 +172,11 @@ public class ServerCommands {
             return RespValue.error("ERR wrong number of arguments for 'slowlog' command");
         }
         SlowLog slowLog = db.getSlowLog();
-        String sub = args.get(1).asString().toUpperCase();
+        String rawSub = args.get(1).asString();
+        if (rawSub == null) {
+            return RespValue.error("ERR unknown subcommand or wrong number of arguments for 'slowlog' command");
+        }
+        String sub = rawSub.toUpperCase();
         switch (sub) {
             case "GET": {
                 if (args.size() > 3) {
@@ -229,6 +237,9 @@ public class ServerCommands {
             int slowMaxLen = cfg != null ? cfg.getSlowlogMaxLen() : db.getSlowLog().getMaxLen();
 
             String param = args.get(2).asString();
+            if (param == null) {
+                return RespValue.emptyArray();
+            }
             List<RespValue> result = new ArrayList<>();
             if ("*".equals(param)) {
                 result.add(RespValue.bulkString("port"));

@@ -168,5 +168,20 @@ public class StringCommandsTest {
         assertEquals("OK", execute("SET", "ttlKey", "v2", "KEEPTTL").asString());
         assertTrue(execute("TTL", "ttlKey").asLong() > 20L);
         assertEquals("v2", execute("GET", "ttlKey").asString());
+
+        // Null bulk strings in SET options or MSET return syntax error without NPE or partial write
+        RespValue badSetOpt = registry.execute(null, db, RespValue.array(
+                RespValue.bulkString("SET"), RespValue.bulkString("k"), RespValue.bulkString("v"), RespValue.nullBulkString()
+        ));
+        assertEquals(RespType.ERROR, badSetOpt.getType());
+        assertTrue(badSetOpt.asString().contains("syntax error"));
+
+        RespValue badMset = registry.execute(null, db, RespValue.array(
+                RespValue.bulkString("MSET"),
+                RespValue.bulkString("mset1"), RespValue.bulkString("val1"),
+                RespValue.bulkString("mset2"), RespValue.nullBulkString()
+        ));
+        assertEquals(RespType.ERROR, badMset.getType());
+        assertNull(db.get("mset1"));
     }
 }

@@ -24,6 +24,14 @@ public class HashCommands {
         if (args.size() < 4 || (args.size() - 2) % 2 != 0) {
             return RespValue.error("ERR wrong number of arguments for 'hset' command");
         }
+        if (args.get(1).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
+        for (int i = 2; i < args.size(); i += 2) {
+            if (args.get(i).isNull() || args.get(i + 1).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
@@ -36,9 +44,6 @@ public class HashCommands {
         Map<ByteArrayWrapper, byte[]> map = obj.asHash();
         int added = 0;
         for (int i = 2; i < args.size(); i += 2) {
-            if (args.get(i).isNull() || args.get(i + 1).isNull()) {
-                return RespValue.error("ERR syntax error");
-            }
             ByteArrayWrapper field = args.get(i).asWrapper();
             byte[] value = args.get(i + 1).asBytes();
             if (!map.containsKey(field)) {
@@ -246,7 +251,8 @@ public class HashCommands {
         }
 
         int start = (int) cursor;
-        int end = (int) Math.min((long) total, start + count);
+        int limit = (int) Math.min(count, (long) total - start);
+        int end = start + limit;
         boolean matchAll = matchPattern == null || (matchPattern.length == 1 && matchPattern[0] == '*');
 
         List<RespValue> items = new ArrayList<>();

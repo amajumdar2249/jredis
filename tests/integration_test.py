@@ -483,6 +483,33 @@ def run_tests():
     _, info_after = c.cmd("INFO")
     assert "keyspace_hits:" in info_after and "keyspace_misses:" in info_after, "INFO includes hit/miss stats"
 
+    # Regression: HSCAN/SSCAN large COUNT with positive cursor
+    _, hbig = c.cmd("HSCAN", "hscan_key", "1", "COUNT", "9223372036854775807")
+    assert_eq(hbig[0][1], "0", "HSCAN large COUNT completes")
+    assert_eq(len(hbig[1][1]), 4, "HSCAN large COUNT from cursor 1 returns remaining entries")
+    _, sbig = c.cmd("SSCAN", "sscan_key", "1", "COUNT", "9223372036854775807")
+    assert_eq(sbig[0][1], "0", "SSCAN large COUNT completes")
+    assert_eq(len(sbig[1][1]), 2, "SSCAN large COUNT from cursor 1 returns remaining members")
+
+    # Regression: CRLF inside unknown command preserves RESP framing
+    crlf_err = c.cmd("BAD\r\nCMD")
+    assert_eq(crlf_err[0], "error", "Unknown command with CRLF returns error")
+    assert_eq(c.cmd("PING"), ("simple_string", "PONG"), "Connection remains framed after CRLF command error")
+
+    # Regression: SET KEEPTTL & EXECABORT
+    assert_eq(c.cmd("SET", "keepttl_k", "v1", "EX", "120"), ("simple_string", "OK"), "SET EX 120")
+    assert_eq(c.cmd("SET", "keepttl_k", "v2", "KEEPTTL"), ("simple_string", "OK"), "SET KEEPTTL")
+    ttl_type, ttl_rem = c.cmd("TTL", "keepttl_k")
+    assert ttl_type == "integer" and ttl_rem > 50, f"KEEPTTL preserved TTL ({ttl_rem})"
+
+    assert_eq(c.cmd("MULTI"), ("simple_string", "OK"), "MULTI for EXECABORT")
+    assert_eq(c.cmd("SET", "abort_k", "nope"), ("simple_string", "QUEUED"), "Queued before error")
+    assert_eq(c.cmd("GET")[0], "error", "Arity error inside MULTI")
+    exec_abort = c.cmd("EXEC")
+    assert_eq(exec_abort[0], "error", "EXEC returns EXECABORT")
+    assert "EXECABORT" in exec_abort[1], "Error message is EXECABORT"
+    assert_eq(c.cmd("GET", "abort_k"), ("bulk_string", None), "Aborted transaction did not apply")
+
     print("\n--- 12. QUIT Command ---")
     quit_client = RedisClient()
     assert_eq(quit_client.cmd("QUIT"), ("simple_string", "OK"), "QUIT responds +OK")

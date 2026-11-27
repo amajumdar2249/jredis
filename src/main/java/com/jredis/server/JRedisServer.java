@@ -228,6 +228,14 @@ public class JRedisServer {
             } catch (Exception ignored) {}
         }
 
+        if (eventLoopThread != null && Thread.currentThread() != eventLoopThread) {
+            try {
+                eventLoopThread.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
         if (selector != null && selector.isOpen()) {
             for (SelectionKey key : selector.keys()) {
                 try {
@@ -249,14 +257,6 @@ public class JRedisServer {
             try {
                 serverChannel.close();
             } catch (Exception ignored) {}
-        }
-
-        if (eventLoopThread != null) {
-            try {
-                eventLoopThread.join(2000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
         }
 
         if (aofManager != null) {

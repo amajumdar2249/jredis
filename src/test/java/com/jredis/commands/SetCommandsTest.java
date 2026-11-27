@@ -94,5 +94,18 @@ public class SetCommandsTest {
 
         assertEquals(10, found.size());
         assertFalse(found.contains("skip"));
+
+        // Large COUNT with positive cursor must not overflow 64-bit long
+        RespValue bigCount = execute("SSCAN", "bigSet", "1", "COUNT", Long.toString(Long.MAX_VALUE));
+        assertEquals("0", bigCount.asArray().get(0).asString());
+        assertEquals(10, bigCount.asArray().get(1).asArray().size());
+
+        // Null bulk string in SADD must not partially mutate db
+        RespValue badSadd = registry.execute(null, db, RespValue.array(
+                RespValue.bulkString("SADD"), RespValue.bulkString("atomicSet"),
+                RespValue.bulkString("m1"), RespValue.nullBulkString()
+        ));
+        assertEquals(RespType.ERROR, badSadd.getType());
+        assertNull(db.get("atomicSet"));
     }
 }

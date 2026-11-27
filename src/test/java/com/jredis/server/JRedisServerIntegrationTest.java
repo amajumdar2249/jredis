@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
@@ -344,6 +345,83 @@ public class JRedisServerIntegrationTest {
             assertEquals("$1\r\n1\r\n", sendAndReceive(sock, "*2\r\n$3\r\nGET\r\n$3\r\nseq\r\n"));
         } finally {
             s2.stop();
+        }
+    }
+
+    @Test
+    @DisplayName("CRLF in command name and oversized read buffer (>64KB) preserve RESP framing")
+    void testCrlfFramingAndLargeBulkPayload() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+
+            // Unknown command containing CRLF must not corrupt RESP framing
+            out.write("*1\r\n$10\r\nBAD\r\nCMD!!\r\n*1\r\n$4\r\nPING\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            StringBuilder sb = new StringBuilder();
+            byte[] buf = new byte[1024];
+            while (!sb.toString().contains("+PONG\r\n")) {
+                int r = in.read(buf);
+                if (r == -1) break;
+                sb.append(new String(buf, 0, r, StandardCharsets.UTF_8));
+            }
+            assertTrue(sb.toString().startsWith("-ERR unknown command"));
+            assertTrue(sb.toString().endsWith("+PONG\r\n"));
+
+            // Bulk string > 64KB forces readBuffer expansion and subsequent shrink
+            String largeVal = "Z".repeat(150_000);
+            String setReq = "*3\r\n$3\r\nSET\r\n$6\r\nbigkey\r\n$" + largeVal.length() + "\r\n" + largeVal + "\r\n";
+            out.write(setReq.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            assertEquals("+OK\r\n", sendAndReceive(socket, ""));
+
+            // Verify stored payload length via GET
+            out.write("*2\r\n$3\r\nGET\r\n$6\r\nbigkey\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            String expectedPrefix = "$" + largeVal.length() + "\r\n";
+            ByteArrayOutputStream getResp = new ByteArrayOutputStream();
+            while (getResp.size() < expectedPrefix.length() + largeVal.length() + 2) {
+                int r = in.read(buf);
+                if (r == -1) break;
+                getResp.write(buf, 0, r);
+            }
+            String getStr = getResp.toString(StandardCharsets.UTF_8);
+            assertTrue(getStr.startsWith(expectedPrefix));
+            assertEquals(expectedPrefix.length() + largeVal.length() + 2, getStr.length());
+        }
+    }
+
+    @Test
+    @DisplayName("Read buffer clamps to maxQueryBuf so exact power-of-2 maxBulkLength succeeds")
+    void testExactMaxBulkLengthBoundary() throws Exception {
+        ServerConfig boundedCfg = new ServerConfig();
+        boundedCfg.setHost("127.0.0.1");
+        boundedCfg.setPort(0);
+        int maxBulk = 2 * 1024 * 1024; // 2 MB -> maxQueryBuf = 3 MB
+        boundedCfg.setMaxBulkLength(maxBulk);
+
+        JRedisServer boundedServer = new JRedisServer(boundedCfg);
+        boundedServer.start();
+        try (Socket socket = new Socket("127.0.0.1", boundedServer.getActualPort())) {
+            socket.setSoTimeout(5000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+
+            byte[] payload = new byte[maxBulk];
+            java.util.Arrays.fill(payload, (byte) 'A');
+            String header = "*3\r\n$3\r\nSET\r\n$3\r\nmax\r\n$" + maxBulk + "\r\n";
+            out.write(header.getBytes(StandardCharsets.US_ASCII));
+            out.write(payload);
+            out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            byte[] respBuf = new byte[64];
+            int r = in.read(respBuf);
+            assertEquals("+OK\r\n", new String(respBuf, 0, r, StandardCharsets.UTF_8));
+        } finally {
+            boundedServer.stop();
         }
     }
 }

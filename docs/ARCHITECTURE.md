@@ -105,13 +105,13 @@ Runs **inside the event loop**, no extra thread.
 
 | Category | Commands | Status |
 |---|---|---|
-| Server | PING, ECHO, QUIT, DBSIZE, FLUSHDB, INFO, CONFIG GET | ✅ |
-| String | SET (EX/PX/NX/XX), GET, DEL, EXISTS, INCR, DECR, INCRBY, MSET, MGET | ✅ |
-| Keys/TTL | EXPIRE, PEXPIRE, TTL, PTTL, PERSIST, TYPE | ✅ |
+| Server | PING, ECHO, QUIT, DBSIZE, FLUSHDB, INFO, CONFIG GET, SLOWLOG | ✅ |
+| String | SET (EX/PX/EXAT/PXAT/KEEPTTL/NX/XX), GET, DEL, EXISTS, INCR, DECR, INCRBY, MSET, MGET | ✅ |
+| Keys/TTL | EXPIRE, PEXPIRE, EXPIREAT, PEXPIREAT, TTL, PTTL, PERSIST, TYPE, KEYS | ✅ |
 | List | LPUSH, RPUSH, LPOP, RPOP, LRANGE, LLEN | ✅ |
 | Hash | HSET, HGET, HDEL, HEXISTS, HLEN, HMGET, HGETALL | ✅ |
 | Set | SADD, SMEMBERS, SREM, SISMEMBER, SCARD | ✅ |
-| Handshake | HELLO, CLIENT SETNAME/SETINFO, COMMAND, SELECT | ✅ |
+| Handshake | HELLO, CLIENT SETNAME/GETNAME/SETINFO, COMMAND, SELECT (validated 0-15) | ✅ |
 | Auth | AUTH | 🔜 |
 | Scan | SCAN, HSCAN, SSCAN | ✅ |
 | Transactions | MULTI, EXEC, DISCARD | ✅ |
@@ -121,7 +121,7 @@ Runs **inside the event loop**, no extra thread.
 **Semantics notes**
 - `DBSIZE` returns the number of keys in the main dict, **including expired keys not yet evicted** (same as Redis). It is O(1); an exact count of live keys would need an O(N) scan.
 - `FLUSHDB` is O(N); it clears the main dict and the expire index.
-- `HGETALL`, `SMEMBERS`, `LRANGE` on large values and `KEYS` (if added) are O(N) and block the loop. This is inherent to the single-thread model.
+- `HGETALL`, `SMEMBERS`, `LRANGE` on large values and `KEYS` are O(N) and block the loop. This is inherent to the single-thread model.
 
 ## 9. Security model
 
@@ -157,7 +157,7 @@ Why not thread-per-client or virtual threads? Redis semantics need serialized co
 | Python socket suite | end-to-end command behavior, handshake, cross-protocol security |
 | Concurrency smoke test | 8 client threads x 20 requests |
 
-Test counts: 79 JUnit 5 tests + 114 Python integration assertions = 193 total checks passed.
+Test counts: 84 JUnit 5 tests + 127 Python integration assertions = 211 total checks passed.
 
 ## 12. Known limitations
 

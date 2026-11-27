@@ -92,5 +92,13 @@ public class ListCommandsTest {
 
         // out of bounds stop clamped
         assertEquals(5, execute("LRANGE", "letters", "0", "100").asArray().size());
+
+        // Null bulk string in LPUSH/RPUSH must not partially mutate db
+        RespValue badLpush = registry.execute(null, db, RespValue.array(
+                RespValue.bulkString("LPUSH"), RespValue.bulkString("atomicList"),
+                RespValue.bulkString("a"), RespValue.nullBulkString()
+        ));
+        assertEquals(RespType.ERROR, badLpush.getType());
+        assertNull(db.get("atomicList"));
     }
 }

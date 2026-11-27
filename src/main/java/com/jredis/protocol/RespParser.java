@@ -119,7 +119,7 @@ public final class RespParser {
 
         // Need `length` bytes + 2 bytes for \r\n
         // Do not pre-allocate up front; ensure all bytes arrived before allocating
-        if (buf.remaining() < length + 2) {
+        if ((long) buf.remaining() < (long) length + 2L) {
             throw new IncompletePacketException();
         }
 
@@ -227,6 +227,7 @@ public final class RespParser {
 
         StringBuilder current = new StringBuilder();
         boolean inQuotes = false;
+        boolean hasToken = false;
         char quoteChar = '"';
 
         for (int i = 0; i < line.length(); i++) {
@@ -243,13 +244,16 @@ public final class RespParser {
             } else {
                 if (c == '"' || c == '\'') {
                     inQuotes = true;
+                    hasToken = true;
                     quoteChar = c;
                 } else if (Character.isWhitespace(c)) {
-                    if (current.length() > 0) {
+                    if (hasToken || current.length() > 0) {
                         tokens.add(current.toString());
                         current.setLength(0);
+                        hasToken = false;
                     }
                 } else {
+                    hasToken = true;
                     current.append(c);
                 }
             }
@@ -259,7 +263,7 @@ public final class RespParser {
             throw new ProtocolException("unbalanced quotes in request");
         }
 
-        if (current.length() > 0) {
+        if (hasToken || current.length() > 0) {
             tokens.add(current.toString());
         }
 

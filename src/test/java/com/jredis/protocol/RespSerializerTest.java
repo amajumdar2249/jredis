@@ -46,4 +46,14 @@ public class RespSerializerTest {
         assertEquals(42L, items.get(2).asLong());
         assertTrue(items.get(3).isNull());
     }
+
+    @Test
+    @DisplayName("Simple strings and errors strip CR/LF to protect RESP line framing")
+    void testLineFramingProtection() {
+        String err = new String(RespSerializer.serialize(RespValue.error("ERR bad\r\ninjected")), StandardCharsets.UTF_8);
+        assertEquals("-ERR bad  injected\r\n", err);
+
+        String simple = new String(RespSerializer.serialize(RespValue.simpleString("OK\r\n+EVIL")), StandardCharsets.UTF_8);
+        assertEquals("+OK  +EVIL\r\n", simple);
+    }
 }

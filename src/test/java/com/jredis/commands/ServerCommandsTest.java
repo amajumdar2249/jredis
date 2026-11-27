@@ -128,5 +128,20 @@ public class ServerCommandsTest {
 
         RespValue invalidConfig = execute("CONFIG", "SET", "foo", "bar");
         assertEquals(RespType.ERROR, invalidConfig.getType());
+
+        // Null subcommands / parameters do not throw NPE
+        RespValue nullClient = registry.execute(null, db, RespValue.array(RespValue.bulkString("CLIENT"), RespValue.nullBulkString()));
+        assertEquals(RespType.ERROR, nullClient.getType());
+        assertFalse(nullClient.asString().contains("NullPointer"));
+
+        RespValue nullSlowlog = registry.execute(null, db, RespValue.array(RespValue.bulkString("SLOWLOG"), RespValue.nullBulkString()));
+        assertEquals(RespType.ERROR, nullSlowlog.getType());
+        assertFalse(nullSlowlog.asString().contains("NullPointer"));
+
+        // Unknown command with CRLF is sanitized so RESP error line framing cannot break
+        RespValue crlfCmd = execute("BAD\r\nCMD");
+        assertEquals(RespType.ERROR, crlfCmd.getType());
+        assertFalse(crlfCmd.asString().contains("\r"));
+        assertFalse(crlfCmd.asString().contains("\n"));
     }
 }

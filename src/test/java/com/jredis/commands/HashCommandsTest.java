@@ -99,5 +99,19 @@ public class HashCommandsTest {
 
         assertEquals(12, found.size());
         assertFalse(found.containsKey("other"));
+
+        // Large COUNT with positive cursor must not overflow 64-bit long
+        RespValue bigCount = execute("HSCAN", "bigHash", "1", "COUNT", Long.toString(Long.MAX_VALUE));
+        assertEquals("0", bigCount.asArray().get(0).asString());
+        assertEquals(24, bigCount.asArray().get(1).asArray().size());
+
+        // Null bulk string in HSET must not partially mutate db
+        RespValue badHset = registry.execute(null, db, RespValue.array(
+                RespValue.bulkString("HSET"), RespValue.bulkString("atomicHash"),
+                RespValue.bulkString("f1"), RespValue.bulkString("v1"),
+                RespValue.bulkString("f2"), RespValue.nullBulkString()
+        ));
+        assertEquals(RespType.ERROR, badHset.getType());
+        assertNull(db.get("atomicHash"));
     }
 }

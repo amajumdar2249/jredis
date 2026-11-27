@@ -141,9 +141,8 @@ public class ClientConnection {
             readBuffer = ByteBuffer.allocate(INITIAL_READ_BUFFER_SIZE);
         } else if (readBuffer.position() == 0 && readBuffer.limit() == readBuffer.capacity()) {
             // Buffer is completely full and could not parse a complete token: expand buffer
-            int newCapacity = readBuffer.capacity() * 2;
-            int maxQueryBuf = Math.min(config.getMaxBulkLength() + 1024 * 1024, 1024 * 1024 * 1024);
-            if (newCapacity > maxQueryBuf || newCapacity < 0) {
+            long maxQueryBuf = Math.min((long) config.getMaxBulkLength() + 1024L * 1024L, 1024L * 1024L * 1024L);
+            if (readBuffer.capacity() >= maxQueryBuf) {
                 String msg = "ERR Protocol error: too big inline request";
                 byte[] errBytes = RespSerializer.serialize(RespValue.error(msg));
                 try {
@@ -152,6 +151,7 @@ public class ClientConnection {
                 close();
                 return;
             }
+            int newCapacity = (int) Math.min(maxQueryBuf, (long) readBuffer.capacity() * 2L);
             ByteBuffer expanded = ByteBuffer.allocate(newCapacity);
             expanded.put(readBuffer);
             readBuffer = expanded;

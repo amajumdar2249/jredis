@@ -77,21 +77,28 @@ public class AofManager implements AutoCloseable {
                 StandardOpenOption.WRITE
         );
 
-        long fileSize = channel.size();
         int replayedCount = 0;
-
-        if (fileSize > 0) {
-            replaying = true;
-            try {
-                replayedCount = replayExisting(db, registry, maxBulkLength, maxMultiBulkCount, maxInlineLength);
-            } finally {
-                replaying = false;
+        try {
+            long fileSize = channel.size();
+            if (fileSize > 0) {
+                replaying = true;
+                try {
+                    replayedCount = replayExisting(db, registry, maxBulkLength, maxMultiBulkCount, maxInlineLength);
+                } finally {
+                    replaying = false;
+                }
             }
-        }
 
-        channel.position(channel.size());
-        lastFsyncNanos = System.nanoTime();
-        return replayedCount;
+            channel.position(channel.size());
+            lastFsyncNanos = System.nanoTime();
+            return replayedCount;
+        } catch (Throwable t) {
+            try {
+                this.channel.close();
+            } catch (IOException ignored) {}
+            this.channel = null;
+            throw t;
+        }
     }
 
     private int replayExisting(RedisDb db, CommandRegistry registry, int maxBulkLength, int maxMultiBulkCount, int maxInlineLength) throws IOException {
@@ -159,15 +166,15 @@ public class AofManager implements AutoCloseable {
             }
 
             if (buf.position() == 0 && buf.limit() == buf.capacity()) {
-                int nextCap = buf.capacity() * 2;
-                int maxCap = Math.min(maxBulkLength + 1024 * 1024, 1024 * 1024 * 1024);
-                if (nextCap > maxCap) {
+                long maxCap = Math.min((long) maxBulkLength + 1024L * 1024L, 1024L * 1024L * 1024L);
+                if (buf.capacity() >= maxCap) {
                     if (loadTruncated) {
                         truncatingTail = true;
                         break;
                     }
                     throw new IOException("AOF command exceeds maximum buffer size");
                 }
+                int nextCap = (int) Math.min(maxCap, (long) buf.capacity() * 2L);
                 ByteBuffer expanded = ByteBuffer.allocate(nextCap);
                 expanded.put(buf);
                 buf = expanded;

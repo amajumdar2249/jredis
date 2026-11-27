@@ -46,12 +46,12 @@ public class RespSerializer {
         switch (value.getType()) {
             case SIMPLE_STRING:
                 out.write('+');
-                out.write(value.asString().getBytes(StandardCharsets.UTF_8));
+                out.write(sanitizeInlineLine(value.asString()).getBytes(StandardCharsets.UTF_8));
                 out.write(CRLF);
                 break;
             case ERROR:
                 out.write('-');
-                out.write(value.asString().getBytes(StandardCharsets.UTF_8));
+                out.write(sanitizeInlineLine(value.asString()).getBytes(StandardCharsets.UTF_8));
                 out.write(CRLF);
                 break;
             case INTEGER:
@@ -83,5 +83,12 @@ public class RespSerializer {
                 }
                 break;
         }
+    }
+
+    private static String sanitizeInlineLine(String s) {
+        if (s == null || (s.indexOf('\r') < 0 && s.indexOf('\n') < 0)) {
+            return s == null ? "" : s;
+        }
+        return s.replace('\r', ' ').replace('\n', ' ');
     }
 }

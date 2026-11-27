@@ -21,6 +21,14 @@ public class ListCommands {
         if (args.size() < 3) {
             return RespValue.error("ERR wrong number of arguments for 'lpush' command");
         }
+        if (args.get(1).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
+        for (int i = 2; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
@@ -32,9 +40,6 @@ public class ListCommands {
 
         Deque<byte[]> list = obj.asList();
         for (int i = 2; i < args.size(); i++) {
-            if (args.get(i).isNull()) {
-                return RespValue.error("ERR syntax error");
-            }
             list.addFirst(args.get(i).asBytes());
         }
         return RespValue.integer(list.size());
@@ -44,6 +49,14 @@ public class ListCommands {
         if (args.size() < 3) {
             return RespValue.error("ERR wrong number of arguments for 'rpush' command");
         }
+        if (args.get(1).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
+        for (int i = 2; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
@@ -55,9 +68,6 @@ public class ListCommands {
 
         Deque<byte[]> list = obj.asList();
         for (int i = 2; i < args.size(); i++) {
-            if (args.get(i).isNull()) {
-                return RespValue.error("ERR syntax error");
-            }
             list.addLast(args.get(i).asBytes());
         }
         return RespValue.integer(list.size());

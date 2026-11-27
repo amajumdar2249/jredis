@@ -269,4 +269,16 @@ public class RespParserTest {
             RespParser.parse(buf);
         });
     }
+
+    @Test
+    @DisplayName("Inline parser preserves empty quoted string tokens")
+    void testInlineEmptyQuotedToken() {
+        ByteBuffer buf = ByteBuffer.wrap("SET emptyKey \"\"\r\n".getBytes(StandardCharsets.UTF_8));
+        RespValue val = RespParser.parse(buf);
+        assertNotNull(val);
+        assertEquals(3, val.asArray().size());
+        assertEquals("SET", val.asArray().get(0).asString());
+        assertEquals("emptyKey", val.asArray().get(1).asString());
+        assertEquals("", val.asArray().get(2).asString());
+    }
 }

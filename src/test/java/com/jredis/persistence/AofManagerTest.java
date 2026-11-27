@@ -119,4 +119,20 @@ public class AofManagerTest {
         assertNull(db.get("dead"));
         assertEquals(0, db.size());
     }
+
+    @Test
+    @DisplayName("Corrupt AOF with loadTruncated=false throws IOException and closes channel cleanly")
+    void testCorruptAofNoTruncateClosesHandle(@TempDir Path tempDir) throws Exception {
+        Path aofPath = tempDir.resolve("corrupt.aof");
+        Files.writeString(aofPath, "$-5\r\n", StandardCharsets.UTF_8);
+
+        RedisDb db = new RedisDb();
+        CommandRegistry reg = new CommandRegistry();
+        AofManager aof = new AofManager(aofPath, AofManager.FsyncPolicy.EVERYSEC, false);
+        assertThrows(java.io.IOException.class, () ->
+                aof.openAndReplay(db, reg, 512 * 1024 * 1024, 1024 * 1024, 64 * 1024));
+        // On Windows, FileChannel must already be closed so deletion succeeds without FileSystemException
+        Files.delete(aofPath);
+        assertFalse(Files.exists(aofPath));
+    }
 }

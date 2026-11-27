@@ -13,8 +13,9 @@ out/
 .project
 *.class
 
-# Logs & temp files
+# Logs, persistence & temp files
 *.log
+*.aof
 *.tmp
 .DS_Store
 Thumbs.db

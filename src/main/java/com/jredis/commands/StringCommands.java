@@ -35,7 +35,11 @@ public class StringCommands {
         boolean xx = false;
 
         for (int i = 3; i < args.size(); i++) {
-            String opt = args.get(i).asString().toUpperCase();
+            String rawOpt = args.get(i).asString();
+            if (rawOpt == null) {
+                return RespValue.error("ERR syntax error");
+            }
+            String opt = rawOpt.toUpperCase();
             switch (opt) {
                 case "EX":
                     if (hasExpiryOption || keepTtl) return RespValue.error("ERR syntax error");
@@ -247,6 +251,11 @@ public class StringCommands {
     public static RespValue mset(ClientConnection client, RedisDb db, List<RespValue> args) {
         if (args.size() < 3 || (args.size() - 1) % 2 != 0) {
             return RespValue.error("ERR wrong number of arguments for 'mset' command");
+        }
+        for (int i = 1; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
         }
         for (int i = 1; i < args.size(); i += 2) {
             ByteArrayWrapper key = args.get(i).asWrapper();

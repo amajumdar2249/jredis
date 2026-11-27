@@ -8,6 +8,7 @@ import com.jredis.server.ClientConnection;
 import com.jredis.storage.ByteArrayWrapper;
 import com.jredis.storage.RedisDb;
 import com.jredis.storage.RedisObject;
+import com.jredis.util.LogSanitizer;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -161,7 +162,7 @@ public class CommandRegistry {
             if (client != null && client.isInMulti()) {
                 client.markMultiDirty();
             }
-            return RespValue.error("ERR unknown command '" + cmdRaw + "'");
+            return RespValue.error("ERR unknown command '" + LogSanitizer.sanitize(cmdRaw) + "'");
         }
 
         // Queue commands if inside a MULTI transaction (except QUIT)
@@ -192,7 +193,7 @@ public class CommandRegistry {
         String cmdUpper = cmdRaw.toUpperCase();
         CommandMeta meta = registry.get(cmdUpper);
         if (meta == null || meta.handler() == null) {
-            return RespValue.error("ERR unknown command '" + cmdRaw + "'");
+            return RespValue.error("ERR unknown command '" + LogSanitizer.sanitize(cmdRaw) + "'");
         }
         return executeSingle(null, db, command, cmdUpper, meta, false);
     }
