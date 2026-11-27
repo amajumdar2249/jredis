@@ -281,4 +281,23 @@ public class RespParserTest {
         assertEquals("emptyKey", val.asArray().get(1).asString());
         assertEquals("", val.asArray().get(2).asString());
     }
+
+    @Test
+    @DisplayName("Deeply nested arrays reject with ProtocolException instead of StackOverflowError")
+    void testDeeplyNestedArrayDepthLimit() {
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 8000; i++) {
+            deep.append("*1\r\n");
+        }
+        deep.append("$4\r\nPING\r\n");
+        ByteBuffer deepBuf = ByteBuffer.wrap(deep.toString().getBytes(StandardCharsets.US_ASCII));
+        RespParser.ProtocolException ex = assertThrows(RespParser.ProtocolException.class, () -> RespParser.parse(deepBuf));
+        assertTrue(ex.getMessage().contains("nesting depth"));
+
+        // Shallow nested array within limit still parses
+        ByteBuffer okBuf = ByteBuffer.wrap("*1\r\n*1\r\n$4\r\nPING\r\n".getBytes(StandardCharsets.US_ASCII));
+        RespValue nested = RespParser.parse(okBuf);
+        assertNotNull(nested);
+        assertEquals("PING", nested.asArray().get(0).asArray().get(0).asString());
+    }
 }

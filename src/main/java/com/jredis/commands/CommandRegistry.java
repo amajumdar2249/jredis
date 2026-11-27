@@ -135,12 +135,18 @@ public class CommandRegistry {
 
     public RespValue execute(ClientConnection client, RedisDb db, RespValue command) {
         if (command == null || command.asArray() == null || command.asArray().isEmpty()) {
+            if (client != null && client.isInMulti()) {
+                client.markMultiDirty();
+            }
             return RespValue.error("ERR empty command");
         }
 
         List<RespValue> args = command.asArray();
         String cmdRaw = args.get(0).asString();
         if (cmdRaw == null) {
+            if (client != null && client.isInMulti()) {
+                client.markMultiDirty();
+            }
             return RespValue.error("ERR invalid command name");
         }
         String cmdUpper = cmdRaw.toUpperCase();

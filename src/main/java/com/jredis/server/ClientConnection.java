@@ -208,7 +208,7 @@ public class ClientConnection {
                 queuedOutputBytes = Math.max(0, queuedOutputBytes - written);
 
                 if (buffer.hasRemaining()) {
-                    if (key.isValid()) {
+                    if (key != null && key.isValid()) {
                         key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);
                     }
                     return;
@@ -234,7 +234,7 @@ public class ClientConnection {
 
                 if (batch[batchCount - 1].hasRemaining()) {
                     // Socket send buffer full, enable OP_WRITE and yield
-                    if (key.isValid()) {
+                    if (key != null && key.isValid()) {
                         key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);
                     }
                     return;
@@ -243,7 +243,7 @@ public class ClientConnection {
         }
 
         // All pending writes flushed
-        if (key.isValid()) {
+        if (key != null && key.isValid()) {
             key.interestOps(key.interestOps() & ~SelectionKey.OP_WRITE);
         }
 

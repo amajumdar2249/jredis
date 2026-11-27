@@ -424,4 +424,67 @@ public class JRedisServerIntegrationTest {
             boundedServer.stop();
         }
     }
+
+    @Test
+    @DisplayName("Deeply nested array DoS closes bad client without crashing event loop")
+    void testDeeplyNestedArrayDoSResilience() throws Exception {
+        try (Socket attacker = new Socket("127.0.0.1", port)) {
+            attacker.setSoTimeout(3000);
+            OutputStream out = attacker.getOutputStream();
+            InputStream in = attacker.getInputStream();
+
+            StringBuilder deep = new StringBuilder();
+            for (int i = 0; i < 8000; i++) {
+                deep.append("*1\r\n");
+            }
+            deep.append("$4\r\nPING\r\n");
+            out.write(deep.toString().getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            byte[] buf = new byte[256];
+            int r = in.read(buf);
+            assertTrue(r > 0, "Expected error reply before disconnect");
+            String err = new String(buf, 0, r, StandardCharsets.UTF_8);
+            assertTrue(err.startsWith("-ERR Protocol error"), "Expected Protocol error, got: " + err);
+            assertEquals(-1, in.read(), "Attacker socket should be closed");
+        }
+
+        // Healthy client must still receive +PONG from the surviving event loop
+        try (Socket healthy = new Socket("127.0.0.1", port)) {
+            healthy.setSoTimeout(3000);
+            assertEquals("+PONG\r\n", sendAndReceive(healthy, "*1\r\n$4\r\nPING\r\n"));
+        }
+    }
+
+    @Test
+    @DisplayName("Bind failure during startup cleans up AOF resources")
+    void testBindFailureCleansUpAof(@TempDir Path tempDir) {
+        ServerConfig conflict = new ServerConfig();
+        conflict.setHost("127.0.0.1");
+        conflict.setPort(port); // Already bound by setUp() server
+        conflict.setAppendOnly(true);
+        conflict.setDir(tempDir.toString());
+        conflict.setAppendFilename("conflict.aof");
+
+        JRedisServer failed = new JRedisServer(conflict);
+        assertThrows(java.io.IOException.class, failed::start);
+        assertFalse(failed.isRunning());
+        assertNull(failed.getAofManager(), "AOF manager must be closed and cleared on bind failure");
+        assertNull(failed.getRegistry().getAofManager(), "CommandRegistry AOF reference must be cleared on bind failure");
+    }
+
+    @Test
+    @DisplayName("Null command name inside MULTI marks transaction dirty and aborts EXEC")
+    void testNullCommandNameInMultiTriggersExecAbort() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(3000);
+            assertEquals("+OK\r\n", sendAndReceive(socket, "*1\r\n$5\r\nMULTI\r\n"));
+            assertEquals("+QUEUED\r\n", sendAndReceive(socket, "*3\r\n$3\r\nSET\r\n$7\r\nnulltxk\r\n$3\r\nbad\r\n"));
+            String invalidResp = sendAndReceive(socket, "*1\r\n$-1\r\n");
+            assertTrue(invalidResp.startsWith("-ERR invalid command name"));
+            String execResp = sendAndReceive(socket, "*1\r\n$4\r\nEXEC\r\n");
+            assertTrue(execResp.startsWith("-EXECABORT"), "Expected EXECABORT after null command in MULTI, got: " + execResp);
+            assertEquals("$-1\r\n", sendAndReceive(socket, "*2\r\n$3\r\nGET\r\n$7\r\nnulltxk\r\n"));
+        }
+    }
 }

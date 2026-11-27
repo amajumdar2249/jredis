@@ -24,6 +24,7 @@ public final class RespParser {
     public static final int DEFAULT_MAX_BULK_LENGTH = 512 * 1024 * 1024; // 512 MB
     public static final int DEFAULT_MAX_MULTIBULK_COUNT = 1024 * 1024;     // 1,048,576
     public static final int DEFAULT_MAX_INLINE_LENGTH = 64 * 1024;         // 64 KB
+    public static final int DEFAULT_MAX_NESTING_DEPTH = 32;
 
     private RespParser() {
     }
@@ -46,8 +47,15 @@ public final class RespParser {
      * @throws ProtocolException if stream violates RESP protocol or security limits
      */
     public static RespValue parse(ByteBuffer buf, int maxBulkLength, int maxMultiBulkCount, int maxInlineLength) {
+        return parse(buf, maxBulkLength, maxMultiBulkCount, maxInlineLength, 0);
+    }
+
+    private static RespValue parse(ByteBuffer buf, int maxBulkLength, int maxMultiBulkCount, int maxInlineLength, int depth) {
         if (buf == null || !buf.hasRemaining()) {
             return null;
+        }
+        if (depth > DEFAULT_MAX_NESTING_DEPTH) {
+            throw new ProtocolException("array nesting depth exceeds limit");
         }
 
         int mark = buf.position();
@@ -64,7 +72,7 @@ public final class RespParser {
                 case '$': // Bulk String
                     return parseBulkString(buf, mark, maxBulkLength);
                 case '*': // Array
-                    return parseArray(buf, mark, maxBulkLength, maxMultiBulkCount, maxInlineLength);
+                    return parseArray(buf, mark, maxBulkLength, maxMultiBulkCount, maxInlineLength, depth);
                 default:
                     // Fall back to inline command parser (e.g. "PING\r\n")
                     buf.position(mark);
@@ -135,7 +143,7 @@ public final class RespParser {
         return RespValue.bulkString(data);
     }
 
-    private static RespValue parseArray(ByteBuffer buf, int mark, int maxBulkLength, int maxMultiBulkCount, int maxInlineLength) throws IncompletePacketException {
+    private static RespValue parseArray(ByteBuffer buf, int mark, int maxBulkLength, int maxMultiBulkCount, int maxInlineLength, int depth) throws IncompletePacketException {
         String countLine = readLine(buf, 64);
         int count;
         try {
@@ -159,7 +167,7 @@ public final class RespParser {
         // Do not pre-allocate huge array up front based on client declared count
         List<RespValue> elements = new ArrayList<>(Math.min(count, 128));
         for (int i = 0; i < count; i++) {
-            RespValue elem = parse(buf, maxBulkLength, maxMultiBulkCount, maxInlineLength);
+            RespValue elem = parse(buf, maxBulkLength, maxMultiBulkCount, maxInlineLength, depth + 1);
             if (elem == null) {
                 throw new IncompletePacketException();
             }

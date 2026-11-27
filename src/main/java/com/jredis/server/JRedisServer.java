@@ -56,35 +56,63 @@ public class JRedisServer {
             return;
         }
 
-        if (config.isAppendOnly()) {
-            Path aofPath = Path.of(config.getDir(), config.getAppendFilename());
-            aofManager = new AofManager(aofPath, config.getAppendFsync(), config.isAofLoadTruncated());
-            int replayed = aofManager.openAndReplay(
-                    db,
-                    registry,
-                    config.getMaxBulkLength(),
-                    config.getMaxMultiBulkCount(),
-                    config.getMaxInlineLength()
-            );
-            registry.setAofManager(aofManager);
-            LOGGER.log(Level.INFO, "Loaded AOF from {0} ({1} commands replayed)",
-                    LogSanitizer.sanitize(aofPath.toString()), replayed);
+        try {
+            if (config.isAppendOnly()) {
+                Path aofPath = Path.of(config.getDir(), config.getAppendFilename());
+                aofManager = new AofManager(aofPath, config.getAppendFsync(), config.isAofLoadTruncated());
+                int replayed = aofManager.openAndReplay(
+                        db,
+                        registry,
+                        config.getMaxBulkLength(),
+                        config.getMaxMultiBulkCount(),
+                        config.getMaxInlineLength()
+                );
+                registry.setAofManager(aofManager);
+                LOGGER.log(Level.INFO, "Loaded AOF from {0} ({1} commands replayed)",
+                        LogSanitizer.sanitize(aofPath.toString()), replayed);
+            }
+
+            selector = Selector.open();
+            serverChannel = ServerSocketChannel.open();
+            serverChannel.configureBlocking(false);
+            serverChannel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+            serverChannel.bind(new InetSocketAddress(config.getHost(), config.getPort()));
+
+            actualPort = serverChannel.socket().getLocalPort();
+            db.setServerPort(actualPort);
+            serverChannel.register(selector, SelectionKey.OP_ACCEPT);
+
+            running = true;
+
+            eventLoopThread = new Thread(this::runEventLoop, "jredis-nio-eventloop");
+            eventLoopThread.start();
+        } catch (Throwable t) {
+            cleanupStartupResources();
+            throw t;
         }
+    }
 
-        selector = Selector.open();
-        serverChannel = ServerSocketChannel.open();
-        serverChannel.configureBlocking(false);
-        serverChannel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
-        serverChannel.bind(new InetSocketAddress(config.getHost(), config.getPort()));
-
-        actualPort = serverChannel.socket().getLocalPort();
-        db.setServerPort(actualPort);
-        serverChannel.register(selector, SelectionKey.OP_ACCEPT);
-
-        running = true;
-
-        eventLoopThread = new Thread(this::runEventLoop, "jredis-nio-eventloop");
-        eventLoopThread.start();
+    private void cleanupStartupResources() {
+        running = false;
+        if (serverChannel != null) {
+            try {
+                serverChannel.close();
+            } catch (Exception ignored) {}
+            serverChannel = null;
+        }
+        if (selector != null) {
+            try {
+                selector.close();
+            } catch (Exception ignored) {}
+            selector = null;
+        }
+        if (aofManager != null) {
+            try {
+                aofManager.close();
+            } catch (Exception ignored) {}
+            aofManager = null;
+            registry.setAofManager(null);
+        }
     }
 
     private void runEventLoop() {
@@ -251,6 +279,7 @@ public class JRedisServer {
             try {
                 selector.close();
             } catch (Exception ignored) {}
+            selector = null;
         }
 
         if (serverChannel != null && serverChannel.isOpen()) {
@@ -258,6 +287,7 @@ public class JRedisServer {
                 serverChannel.close();
             } catch (Exception ignored) {}
         }
+        serverChannel = null;
 
         if (aofManager != null) {
             try {
@@ -265,6 +295,7 @@ public class JRedisServer {
             } catch (IOException e) {
                 LOGGER.log(Level.ERROR, "Error closing AOF manager: {0}", LogSanitizer.sanitize(e.getMessage()));
             } finally {
+                aofManager = null;
                 registry.setAofManager(null);
             }
         }

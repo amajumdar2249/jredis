@@ -157,7 +157,7 @@ Why not thread-per-client or virtual threads? Redis semantics need serialized co
 | Python socket suite | end-to-end command behavior, handshake, cross-protocol security |
 | Concurrency smoke test | 8 client threads x 20 requests |
 
-Test counts: 84 JUnit 5 tests + 127 Python integration assertions = 211 total checks passed.
+Test counts: 88 JUnit 5 tests + 127 Python integration assertions = 215 total checks passed.
 
 ## 12. Known limitations
 
