@@ -2,9 +2,12 @@ package com.jredis.commands;
 
 import com.jredis.protocol.RespValue;
 import com.jredis.server.ClientConnection;
+import com.jredis.storage.ByteArrayWrapper;
 import com.jredis.storage.DataType;
 import com.jredis.storage.RedisDb;
 import com.jredis.storage.RedisObject;
+import com.jredis.util.RedisNumbers;
+
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
@@ -18,7 +21,7 @@ public class ListCommands {
         if (args.size() < 3) {
             return RespValue.error("ERR wrong number of arguments for 'lpush' command");
         }
-        String key = args.get(1).asString();
+        ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
             obj = RedisObject.ofList();
@@ -29,6 +32,9 @@ public class ListCommands {
 
         Deque<byte[]> list = obj.asList();
         for (int i = 2; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
             list.addFirst(args.get(i).asBytes());
         }
         return RespValue.integer(list.size());
@@ -38,7 +44,7 @@ public class ListCommands {
         if (args.size() < 3) {
             return RespValue.error("ERR wrong number of arguments for 'rpush' command");
         }
-        String key = args.get(1).asString();
+        ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
             obj = RedisObject.ofList();
@@ -49,6 +55,9 @@ public class ListCommands {
 
         Deque<byte[]> list = obj.asList();
         for (int i = 2; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
             list.addLast(args.get(i).asBytes());
         }
         return RespValue.integer(list.size());
@@ -58,10 +67,10 @@ public class ListCommands {
         if (args.size() < 2 || args.size() > 3) {
             return RespValue.error("ERR wrong number of arguments for 'lpop' command");
         }
-        String key = args.get(1).asString();
-        RedisObject obj = db.get(key);
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
-            return args.size() == 2 ? RespValue.nullBulkString() : RespValue.nullBulkString();
+            return RespValue.nullBulkString();
         }
         if (obj.getType() != DataType.LIST) {
             return RespValue.wrongType();
@@ -82,7 +91,7 @@ public class ListCommands {
         } else {
             int count;
             try {
-                count = Integer.parseInt(args.get(2).asString());
+                count = RedisNumbers.parseStrictInt(args.get(2).asString());
                 if (count < 0) return RespValue.error("ERR value is out of range, must be positive");
             } catch (NumberFormatException e) {
                 return RespValue.error("ERR value is not an integer or out of range");
@@ -104,8 +113,8 @@ public class ListCommands {
         if (args.size() < 2 || args.size() > 3) {
             return RespValue.error("ERR wrong number of arguments for 'rpop' command");
         }
-        String key = args.get(1).asString();
-        RedisObject obj = db.get(key);
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
             return RespValue.nullBulkString();
         }
@@ -128,7 +137,7 @@ public class ListCommands {
         } else {
             int count;
             try {
-                count = Integer.parseInt(args.get(2).asString());
+                count = RedisNumbers.parseStrictInt(args.get(2).asString());
                 if (count < 0) return RespValue.error("ERR value is out of range, must be positive");
             } catch (NumberFormatException e) {
                 return RespValue.error("ERR value is not an integer or out of range");
@@ -150,17 +159,17 @@ public class ListCommands {
         if (args.size() != 4) {
             return RespValue.error("ERR wrong number of arguments for 'lrange' command");
         }
-        String key = args.get(1).asString();
+        ByteArrayWrapper key = args.get(1).asWrapper();
         int start;
         int stop;
         try {
-            start = Integer.parseInt(args.get(2).asString());
-            stop = Integer.parseInt(args.get(3).asString());
+            start = RedisNumbers.parseStrictInt(args.get(2).asString());
+            stop = RedisNumbers.parseStrictInt(args.get(3).asString());
         } catch (NumberFormatException e) {
             return RespValue.error("ERR value is not an integer or out of range");
         }
 
-        RedisObject obj = db.get(key);
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
             return RespValue.emptyArray();
         }
@@ -197,8 +206,8 @@ public class ListCommands {
         if (args.size() != 2) {
             return RespValue.error("ERR wrong number of arguments for 'llen' command");
         }
-        String key = args.get(1).asString();
-        RedisObject obj = db.get(key);
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
             return RespValue.integer(0);
         }

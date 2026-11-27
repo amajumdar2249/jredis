@@ -2,15 +2,21 @@ package com.jredis.commands;
 
 import com.jredis.protocol.RespValue;
 import com.jredis.server.ClientConnection;
+import com.jredis.storage.ByteArrayWrapper;
 import com.jredis.storage.DataType;
 import com.jredis.storage.RedisDb;
 import com.jredis.storage.RedisObject;
+import com.jredis.util.GlobMatcher;
+import com.jredis.util.RedisNumbers;
+
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Handlers for Redis hash commands.
+ * Uses ByteArrayWrapper for binary-safe field names and HashMap<ByteArrayWrapper, byte[]>.
  */
 public class HashCommands {
 
@@ -18,7 +24,7 @@ public class HashCommands {
         if (args.size() < 4 || (args.size() - 2) % 2 != 0) {
             return RespValue.error("ERR wrong number of arguments for 'hset' command");
         }
-        String key = args.get(1).asString();
+        ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
             obj = RedisObject.ofHash();
@@ -27,10 +33,13 @@ public class HashCommands {
             return RespValue.wrongType();
         }
 
-        Map<String, byte[]> map = obj.asHash();
+        Map<ByteArrayWrapper, byte[]> map = obj.asHash();
         int added = 0;
         for (int i = 2; i < args.size(); i += 2) {
-            String field = args.get(i).asString();
+            if (args.get(i).isNull() || args.get(i + 1).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
+            ByteArrayWrapper field = args.get(i).asWrapper();
             byte[] value = args.get(i + 1).asBytes();
             if (!map.containsKey(field)) {
                 added++;
@@ -44,10 +53,10 @@ public class HashCommands {
         if (args.size() != 3) {
             return RespValue.error("ERR wrong number of arguments for 'hget' command");
         }
-        String key = args.get(1).asString();
-        String field = args.get(2).asString();
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        ByteArrayWrapper field = args.get(2).asWrapper();
 
-        RedisObject obj = db.get(key);
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
             return RespValue.nullBulkString();
         }
@@ -66,7 +75,7 @@ public class HashCommands {
         if (args.size() < 3) {
             return RespValue.error("ERR wrong number of arguments for 'hdel' command");
         }
-        String key = args.get(1).asString();
+        ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);
         if (obj == null) {
             return RespValue.integer(0);
@@ -75,10 +84,10 @@ public class HashCommands {
             return RespValue.wrongType();
         }
 
-        Map<String, byte[]> map = obj.asHash();
+        Map<ByteArrayWrapper, byte[]> map = obj.asHash();
         int removed = 0;
         for (int i = 2; i < args.size(); i++) {
-            String field = args.get(i).asString();
+            ByteArrayWrapper field = args.get(i).asWrapper();
             if (map.remove(field) != null) {
                 removed++;
             }
@@ -93,8 +102,8 @@ public class HashCommands {
         if (args.size() != 2) {
             return RespValue.error("ERR wrong number of arguments for 'hgetall' command");
         }
-        String key = args.get(1).asString();
-        RedisObject obj = db.get(key);
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
             return RespValue.emptyArray();
         }
@@ -102,10 +111,10 @@ public class HashCommands {
             return RespValue.wrongType();
         }
 
-        Map<String, byte[]> map = obj.asHash();
+        Map<ByteArrayWrapper, byte[]> map = obj.asHash();
         List<RespValue> result = new ArrayList<>(map.size() * 2);
-        for (Map.Entry<String, byte[]> entry : map.entrySet()) {
-            result.add(RespValue.bulkString(entry.getKey()));
+        for (Map.Entry<ByteArrayWrapper, byte[]> entry : map.entrySet()) {
+            result.add(RespValue.bulkString(entry.getKey().getRawData()));
             result.add(RespValue.bulkString(entry.getValue()));
         }
         return RespValue.array(result);
@@ -115,10 +124,10 @@ public class HashCommands {
         if (args.size() != 3) {
             return RespValue.error("ERR wrong number of arguments for 'hexists' command");
         }
-        String key = args.get(1).asString();
-        String field = args.get(2).asString();
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        ByteArrayWrapper field = args.get(2).asWrapper();
 
-        RedisObject obj = db.get(key);
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
             return RespValue.integer(0);
         }
@@ -133,8 +142,8 @@ public class HashCommands {
         if (args.size() != 2) {
             return RespValue.error("ERR wrong number of arguments for 'hlen' command");
         }
-        String key = args.get(1).asString();
-        RedisObject obj = db.get(key);
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        RedisObject obj = db.getWithStats(key);
         if (obj == null) {
             return RespValue.integer(0);
         }
@@ -149,17 +158,17 @@ public class HashCommands {
         if (args.size() < 3) {
             return RespValue.error("ERR wrong number of arguments for 'hmget' command");
         }
-        String key = args.get(1).asString();
-        RedisObject obj = db.get(key);
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        RedisObject obj = db.getWithStats(key);
         if (obj != null && obj.getType() != DataType.HASH) {
             return RespValue.wrongType();
         }
 
-        Map<String, byte[]> map = (obj != null) ? obj.asHash() : null;
+        Map<ByteArrayWrapper, byte[]> map = (obj != null) ? obj.asHash() : null;
         List<RespValue> result = new ArrayList<>(args.size() - 2);
 
         for (int i = 2; i < args.size(); i++) {
-            String field = args.get(i).asString();
+            ByteArrayWrapper field = args.get(i).asWrapper();
             if (map == null || !map.containsKey(field)) {
                 result.add(RespValue.nullBulkString());
             } else {
@@ -167,5 +176,99 @@ public class HashCommands {
             }
         }
         return RespValue.array(result);
+    }
+
+    public static RespValue hscan(ClientConnection client, RedisDb db, List<RespValue> args) {
+        if (args.size() < 3) {
+            return RespValue.error("ERR wrong number of arguments for 'hscan' command");
+        }
+        ByteArrayWrapper key = args.get(1).asWrapper();
+        long cursor;
+        try {
+            cursor = RedisNumbers.parseStrictLong(args.get(2).asString());
+            if (cursor < 0) {
+                return RespValue.error("ERR invalid cursor");
+            }
+        } catch (NumberFormatException e) {
+            return RespValue.error("ERR invalid cursor");
+        }
+
+        byte[] matchPattern = null;
+        long count = 10;
+        for (int i = 3; i < args.size(); i++) {
+            String opt = args.get(i).asString();
+            if (opt == null) {
+                return RespValue.error("ERR syntax error");
+            }
+            switch (opt.toUpperCase()) {
+                case "MATCH":
+                    if (++i >= args.size() || args.get(i).isNull()) {
+                        return RespValue.error("ERR syntax error");
+                    }
+                    matchPattern = args.get(i).asBytes();
+                    break;
+                case "COUNT":
+                    if (++i >= args.size()) {
+                        return RespValue.error("ERR syntax error");
+                    }
+                    try {
+                        count = RedisNumbers.parseStrictLong(args.get(i).asString());
+                        if (count <= 0) {
+                            return RespValue.error("ERR syntax error");
+                        }
+                    } catch (NumberFormatException e) {
+                        return RespValue.error("ERR value is not an integer or out of range");
+                    }
+                    break;
+                default:
+                    return RespValue.error("ERR syntax error");
+            }
+        }
+
+        RedisObject obj = db.getWithStats(key);
+        if (obj == null) {
+            return RespValue.array(
+                    RespValue.bulkString("0".getBytes(StandardCharsets.US_ASCII)),
+                    RespValue.emptyArray()
+            );
+        }
+        if (obj.getType() != DataType.HASH) {
+            return RespValue.wrongType();
+        }
+
+        Map<ByteArrayWrapper, byte[]> map = obj.asHash();
+        int total = map.size();
+        if (cursor >= total || total == 0) {
+            return RespValue.array(
+                    RespValue.bulkString("0".getBytes(StandardCharsets.US_ASCII)),
+                    RespValue.emptyArray()
+            );
+        }
+
+        int start = (int) cursor;
+        int end = (int) Math.min((long) total, start + count);
+        boolean matchAll = matchPattern == null || (matchPattern.length == 1 && matchPattern[0] == '*');
+
+        List<RespValue> items = new ArrayList<>();
+        int idx = 0;
+        for (Map.Entry<ByteArrayWrapper, byte[]> entry : map.entrySet()) {
+            if (idx >= start && idx < end) {
+                ByteArrayWrapper field = entry.getKey();
+                if (matchAll || GlobMatcher.matches(matchPattern, field.getRawData())) {
+                    items.add(RespValue.bulkString(field.getRawData()));
+                    items.add(RespValue.bulkString(entry.getValue()));
+                }
+            }
+            idx++;
+            if (idx >= end) {
+                break;
+            }
+        }
+
+        long nextCursor = (end >= total) ? 0L : end;
+        return RespValue.array(
+                RespValue.bulkString(Long.toString(nextCursor).getBytes(StandardCharsets.US_ASCII)),
+                RespValue.array(items)
+        );
     }
 }

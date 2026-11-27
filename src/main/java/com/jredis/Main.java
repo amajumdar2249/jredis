@@ -2,12 +2,18 @@ package com.jredis;
 
 import com.jredis.config.ServerConfig;
 import com.jredis.server.JRedisServer;
+import com.jredis.util.LogSanitizer;
+
 import java.io.IOException;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
 
 /**
  * Entry point for jredis server.
  */
 public class Main {
+    private static final Logger LOGGER = System.getLogger(Main.class.getName());
+
     private static final String BANNER = """
              _          _ _     \s
             (_)        | (_)    \s
@@ -17,7 +23,7 @@ public class Main {
             | |_|  \\___|_|_|___/\s
            _/ |                 \s
           |__/                  \s
-          jredis - Lightweight Redis Engine in Java 21 NIO
+          jredis - Lightweight Redis Engine in Java 25 NIO
         """;
 
     public static void main(String[] args) {
@@ -27,19 +33,23 @@ public class Main {
         JRedisServer server = new JRedisServer(config);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            System.out.println("\n[jredis] Gracefully shutting down...");
+            LOGGER.log(Level.INFO, "Gracefully shutting down jredis...");
             server.stop();
-            System.out.println("[jredis] Shutdown complete. Goodbye!");
+            LOGGER.log(Level.INFO, "Shutdown complete.");
         }, "jredis-shutdown"));
 
         try {
             server.start();
             System.out.printf("[jredis] Server started successfully on %s:%d (Java %s)%n",
-                    config.getHost(), server.getActualPort(), System.getProperty("java.version"));
+                    LogSanitizer.sanitize(config.getHost()),
+                    server.getActualPort(),
+                    System.getProperty("java.version"));
             System.out.println("[jredis] Ready to accept Redis client connections.");
         } catch (IOException e) {
-            System.err.printf("[jredis] Failed to start server on %s:%d: %s%n",
-                    config.getHost(), config.getPort(), e.getMessage());
+            LOGGER.log(Level.ERROR, "Failed to start server on {0}:{1}: {2}",
+                    LogSanitizer.sanitize(config.getHost()),
+                    config.getPort(),
+                    LogSanitizer.sanitize(e.getMessage()));
             System.exit(1);
         }
     }

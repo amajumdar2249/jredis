@@ -2,26 +2,39 @@ package com.jredis.server;
 
 import com.jredis.commands.CommandRegistry;
 import com.jredis.config.ServerConfig;
+import com.jredis.observability.SlowLog;
+import com.jredis.persistence.AofManager;
 import com.jredis.storage.RedisDb;
+import com.jredis.util.LogSanitizer;
+
 import java.io.IOException;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
+import java.nio.ByteBuffer;
+import java.nio.channels.CancelledKeyException;
 import java.nio.channels.ClosedSelectorException;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.Set;
 
 /**
- * High-performance, non-blocking Java NIO event loop server for jredis.
+ * High-performance, non-blocking Java NIO single-threaded event loop server for jredis.
+ * Owns the Selector, sockets, data store, active expiration, and optional AOF persistence.
  */
 public class JRedisServer {
+    private static final Logger LOGGER = System.getLogger(JRedisServer.class.getName());
+
     private final ServerConfig config;
     private final RedisDb db;
     private final CommandRegistry registry;
-    private final ExpirationManager expirationManager;
+    private AofManager aofManager;
 
     private ServerSocketChannel serverChannel;
     private Selector selector;
@@ -32,13 +45,30 @@ public class JRedisServer {
     public JRedisServer(ServerConfig config) {
         this.config = config != null ? config : new ServerConfig();
         this.db = new RedisDb();
+        this.db.setSlowLog(new SlowLog(this.config.getSlowlogLogSlowerThan(), this.config.getSlowlogMaxLen()));
+        this.db.setConnectedClientsSupplier(this::getConnectedClientCount);
+        this.db.setServerPort(this.config.getPort());
         this.registry = new CommandRegistry();
-        this.expirationManager = new ExpirationManager(this.db, this.config);
     }
 
     public synchronized void start() throws IOException {
         if (running) {
             return;
+        }
+
+        if (config.isAppendOnly()) {
+            Path aofPath = Path.of(config.getDir(), config.getAppendFilename());
+            aofManager = new AofManager(aofPath, config.getAppendFsync(), config.isAofLoadTruncated());
+            int replayed = aofManager.openAndReplay(
+                    db,
+                    registry,
+                    config.getMaxBulkLength(),
+                    config.getMaxMultiBulkCount(),
+                    config.getMaxInlineLength()
+            );
+            registry.setAofManager(aofManager);
+            LOGGER.log(Level.INFO, "Loaded AOF from {0} ({1} commands replayed)",
+                    LogSanitizer.sanitize(aofPath.toString()), replayed);
         }
 
         selector = Selector.open();
@@ -48,9 +78,9 @@ public class JRedisServer {
         serverChannel.bind(new InetSocketAddress(config.getHost(), config.getPort()));
 
         actualPort = serverChannel.socket().getLocalPort();
+        db.setServerPort(actualPort);
         serverChannel.register(selector, SelectionKey.OP_ACCEPT);
 
-        expirationManager.start();
         running = true;
 
         eventLoopThread = new Thread(this::runEventLoop, "jredis-nio-eventloop");
@@ -58,43 +88,87 @@ public class JRedisServer {
     }
 
     private void runEventLoop() {
+        long cronIntervalNanos = Math.max(10L, config.getActiveExpireIntervalMs()) * 1_000_000L;
+        long lastCronNanos = System.nanoTime();
+
         while (running && selector.isOpen()) {
             try {
-                int readyChannels = selector.select(100);
-                if (readyChannels == 0) {
-                    continue;
+                long nowNanos = System.nanoTime();
+                long elapsedNanos = nowNanos - lastCronNanos;
+                long remainingMs = Math.max(1L, Math.min(100L, (cronIntervalNanos - elapsedNanos) / 1_000_000L));
+                int readyChannels = selector.select(remainingMs);
+
+                if (readyChannels > 0) {
+                    Set<SelectionKey> selectedKeys = selector.selectedKeys();
+                    Iterator<SelectionKey> iter = selectedKeys.iterator();
+
+                    while (iter.hasNext()) {
+                        SelectionKey key = iter.next();
+                        iter.remove();
+
+                        if (!key.isValid()) {
+                            continue;
+                        }
+
+                        try {
+                            if (key.isAcceptable()) {
+                                handleAccept(key);
+                            } else {
+                                ClientConnection conn = (ClientConnection) key.attachment();
+                                if (conn != null) {
+                                    if (key.isValid() && key.isReadable()) {
+                                        conn.handleRead();
+                                    }
+                                    if (key.isValid() && key.isWritable()) {
+                                        conn.handleWrite();
+                                    }
+                                }
+                            }
+                        } catch (CancelledKeyException | IOException e) {
+                            if (key.attachment() instanceof ClientConnection conn) {
+                                conn.close();
+                            }
+                        }
+                    }
                 }
 
-                Set<SelectionKey> selectedKeys = selector.selectedKeys();
-                Iterator<SelectionKey> iter = selectedKeys.iterator();
-
-                while (iter.hasNext()) {
-                    SelectionKey key = iter.next();
-                    iter.remove();
-
-                    if (!key.isValid()) {
-                        continue;
-                    }
-
-                    if (key.isAcceptable()) {
-                        handleAccept(key);
-                    } else if (key.isReadable()) {
-                        ClientConnection conn = (ClientConnection) key.attachment();
-                        if (conn != null) {
-                            conn.handleRead();
-                        }
-                    } else if (key.isWritable()) {
-                        ClientConnection conn = (ClientConnection) key.attachment();
-                        if (conn != null) {
-                            conn.handleWrite();
-                        }
-                    }
+                // Server cron tick inside the single-threaded event loop (monotonic clock)
+                nowNanos = System.nanoTime();
+                if (nowNanos - lastCronNanos >= cronIntervalNanos) {
+                    serverCron(System.currentTimeMillis(), nowNanos);
+                    lastCronNanos = nowNanos;
                 }
             } catch (ClosedSelectorException e) {
                 break;
             } catch (Exception e) {
                 if (running) {
-                    // Log or handle event loop cycle exception
+                    LOGGER.log(Level.ERROR, "Unexpected event loop exception: {0}",
+                            LogSanitizer.sanitize(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+                }
+            }
+        }
+    }
+
+    /**
+     * Periodic cron tick running on the event loop thread:
+     * 1. Active key expiration (time-budgeted to 25ms)
+     * 2. AOF everysec fsync
+     * 3. Client idle timeout eviction
+     */
+    private void serverCron(long nowMillis, long nowNanos) {
+        db.activeExpireCycle(config.getActiveExpireKeySample(), 25);
+
+        if (aofManager != null) {
+            aofManager.maybeFsyncEverySec(nowNanos);
+        }
+
+        long idleTimeoutMs = config.getIdleTimeoutSeconds() * 1000L;
+        if (idleTimeoutMs > 0 && selector != null && selector.isOpen()) {
+            for (SelectionKey key : selector.keys()) {
+                if (key.attachment() instanceof ClientConnection conn) {
+                    if (!conn.isClosed() && (nowMillis - conn.getLastActiveTimeMillis() > idleTimeoutMs)) {
+                        conn.close();
+                    }
                 }
             }
         }
@@ -103,13 +177,43 @@ public class JRedisServer {
     private void handleAccept(SelectionKey key) throws IOException {
         ServerSocketChannel server = (ServerSocketChannel) key.channel();
         SocketChannel client = server.accept();
-        if (client != null) {
-            client.configureBlocking(false);
-            client.setOption(StandardSocketOptions.TCP_NODELAY, true);
-            SelectionKey clientKey = client.register(selector, SelectionKey.OP_READ);
-            ClientConnection conn = new ClientConnection(client, clientKey, registry, db);
-            clientKey.attach(conn);
+        if (client == null) {
+            return;
         }
+
+        // maxclients limit check
+        if (getConnectedClientCount() >= config.getMaxClients()) {
+            ByteBuffer err = ByteBuffer.wrap("-ERR max number of clients reached\r\n".getBytes(StandardCharsets.US_ASCII));
+            client.write(err);
+            client.close();
+            return;
+        }
+
+        // Protected mode check
+        if (config.isProtectedMode() && !client.socket().getInetAddress().isLoopbackAddress()) {
+            ByteBuffer err = ByteBuffer.wrap("-DENIED Redis is running in protected mode\r\n".getBytes(StandardCharsets.US_ASCII));
+            client.write(err);
+            client.close();
+            return;
+        }
+
+        client.configureBlocking(false);
+        client.setOption(StandardSocketOptions.TCP_NODELAY, true);
+        SelectionKey clientKey = client.register(selector, SelectionKey.OP_READ);
+        ClientConnection conn = new ClientConnection(client, clientKey, registry, db, config);
+        clientKey.attach(conn);
+    }
+
+    public int getConnectedClientCount() {
+        int count = 0;
+        if (selector != null && selector.isOpen()) {
+            for (SelectionKey key : selector.keys()) {
+                if (key.attachment() instanceof ClientConnection conn && !conn.isClosed()) {
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     public synchronized void stop() {
@@ -147,15 +251,21 @@ public class JRedisServer {
             } catch (Exception ignored) {}
         }
 
-        if (expirationManager != null) {
-            expirationManager.stop();
-        }
-
         if (eventLoopThread != null) {
             try {
                 eventLoopThread.join(2000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+        }
+
+        if (aofManager != null) {
+            try {
+                aofManager.close();
+            } catch (IOException e) {
+                LOGGER.log(Level.ERROR, "Error closing AOF manager: {0}", LogSanitizer.sanitize(e.getMessage()));
+            } finally {
+                registry.setAofManager(null);
             }
         }
     }
@@ -178,5 +288,9 @@ public class JRedisServer {
 
     public CommandRegistry getRegistry() {
         return registry;
+    }
+
+    public AofManager getAofManager() {
+        return aofManager;
     }
 }

@@ -72,6 +72,15 @@ public class StringCommandsTest {
 
         Thread.sleep(80);
         assertTrue(execute("GET", "expKey").isNull());
+
+        // SET EX / PX overflow protection
+        RespValue exOverflow = execute("SET", "kOverflow", "v", "EX", String.valueOf(Long.MAX_VALUE));
+        assertEquals(RespType.ERROR, exOverflow.getType());
+        assertTrue(exOverflow.asString().contains("invalid expire time"));
+
+        RespValue pxOverflow = execute("SET", "kOverflow", "v", "PX", String.valueOf(Long.MAX_VALUE));
+        assertEquals(RespType.ERROR, pxOverflow.getType());
+        assertTrue(pxOverflow.asString().contains("invalid expire time"));
     }
 
     @Test
@@ -102,6 +111,18 @@ public class StringCommandsTest {
         RespValue err = execute("INCR", "strVal");
         assertEquals(RespType.ERROR, err.getType());
         assertTrue(err.asString().contains("not an integer"));
+
+        // Integer overflow returns error
+        execute("SET", "maxVal", Long.toString(Long.MAX_VALUE));
+        RespValue overflowErr = execute("INCR", "maxVal");
+        assertEquals(RespType.ERROR, overflowErr.getType());
+        assertEquals("ERR increment or decrement would overflow", overflowErr.asString());
+
+        // Integer underflow returns error
+        execute("SET", "minVal", Long.toString(Long.MIN_VALUE));
+        RespValue underflowErr = execute("DECR", "minVal");
+        assertEquals(RespType.ERROR, underflowErr.getType());
+        assertEquals("ERR increment or decrement would overflow", underflowErr.asString());
     }
 
     @Test
@@ -124,5 +145,28 @@ public class StringCommandsTest {
         RespValue getResp = execute("GET", "mylist");
         assertEquals(RespType.ERROR, getResp.getType());
         assertTrue(getResp.asString().startsWith("WRONGTYPE"));
+    }
+
+    @Test
+    @DisplayName("Strict Redis string2ll parsing and SET EXAT/PXAT/KEEPTTL")
+    void testStrictIntegerAndSetOptions() {
+        execute("SET", "badPlus", "+5");
+        assertEquals(RespType.ERROR, execute("INCR", "badPlus").getType());
+        execute("SET", "badSpace", " 5");
+        assertEquals(RespType.ERROR, execute("INCR", "badSpace").getType());
+        execute("SET", "badZero", "05");
+        assertEquals(RespType.ERROR, execute("INCR", "badZero").getType());
+        execute("SET", "badNegZero", "-0");
+        assertEquals(RespType.ERROR, execute("INCR", "badNegZero").getType());
+        assertEquals(RespType.ERROR, execute("INCRBY", "c", "+2").getType());
+        assertEquals(RespType.ERROR, execute("SET", "k", "v", "EX", "+5").getType());
+        assertEquals(RespType.ERROR, execute("SET", "k", "v", "EX", "1.5").getType());
+
+        long futureMs = System.currentTimeMillis() + 60_000L;
+        assertEquals("OK", execute("SET", "ttlKey", "v1", "PXAT", Long.toString(futureMs)).asString());
+        assertTrue(execute("TTL", "ttlKey").asLong() > 20L);
+        assertEquals("OK", execute("SET", "ttlKey", "v2", "KEEPTTL").asString());
+        assertTrue(execute("TTL", "ttlKey").asLong() > 20L);
+        assertEquals("v2", execute("GET", "ttlKey").asString());
     }
 }

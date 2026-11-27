@@ -1,5 +1,6 @@
 package com.jredis.commands;
 
+import com.jredis.protocol.RespType;
 import com.jredis.protocol.RespValue;
 import com.jredis.storage.RedisDb;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,5 +81,92 @@ public class KeyCommandsTest {
 
         execute("SADD", "set", "m1");
         assertEquals("set", execute("TYPE", "set").asString());
+    }
+
+    @Test
+    @DisplayName("EXPIRE and PEXPIRE overflow protection")
+    void testExpireOverflowProtection() {
+        execute("SET", "overflowKey", "val");
+
+        // Huge seconds causing Long multiplication overflow
+        RespValue errExpire = execute("EXPIRE", "overflowKey", String.valueOf(Long.MAX_VALUE));
+        assertEquals(RespType.ERROR, errExpire.getType());
+        assertTrue(errExpire.asString().contains("invalid expire time"));
+
+        // Huge millis causing Long addition overflow
+        RespValue errPexpire = execute("PEXPIRE", "overflowKey", String.valueOf(Long.MAX_VALUE));
+        assertEquals(RespType.ERROR, errPexpire.getType());
+        assertTrue(errPexpire.asString().contains("invalid expire time"));
+    }
+
+    @Test
+    @DisplayName("KEYS safe iterative glob matching and expired key filtering")
+    void testKeysGlobMatching() throws InterruptedException {
+        execute("SET", "user:1", "a");
+        execute("SET", "user:2", "b");
+        execute("SET", "order:1", "c");
+        execute("SET", "user:temp", "d", "PX", "40");
+        Thread.sleep(60);
+
+        RespValue userKeys = execute("KEYS", "user:*");
+        assertEquals(RespType.ARRAY, userKeys.getType());
+        assertEquals(2, userKeys.asArray().size());
+
+        RespValue singleChar = execute("KEYS", "user:?");
+        assertEquals(2, singleChar.asArray().size());
+
+        RespValue charClass = execute("KEYS", "user:[1]");
+        assertEquals(1, charClass.asArray().size());
+        assertEquals("user:1", charClass.asArray().get(0).asString());
+    }
+
+    @Test
+    @DisplayName("SCAN stateless cursor pagination with COUNT, MATCH, and TYPE")
+    void testScanPagination() {
+        for (int i = 0; i < 15; i++) {
+            execute("SET", "item:" + i, "v" + i);
+        }
+        execute("HSET", "hash:1", "f", "v");
+
+        java.util.Set<String> collected = new java.util.HashSet<>();
+        String cursor = "0";
+        int iterations = 0;
+        do {
+            RespValue scanResp = execute("SCAN", cursor, "MATCH", "item:*", "COUNT", "4", "TYPE", "string");
+            assertEquals(RespType.ARRAY, scanResp.getType());
+            cursor = scanResp.asArray().get(0).asString();
+            for (RespValue item : scanResp.asArray().get(1).asArray()) {
+                collected.add(item.asString());
+            }
+            iterations++;
+            assertTrue(iterations < 20, "SCAN must converge cleanly");
+        } while (!"0".equals(cursor));
+
+        assertEquals(15, collected.size());
+        assertFalse(collected.contains("hash:1"));
+
+        // Invalid cursor rejected
+        assertEquals(RespType.ERROR, execute("SCAN", "-1").getType());
+        assertEquals(RespType.ERROR, execute("SCAN", "+0").getType());
+    }
+
+    @Test
+    @DisplayName("EXPIREAT, PEXPIREAT, and strict integer rejection")
+    void testExpireAtAndStrictParsing() {
+        execute("SET", "k", "v");
+        long futureMs = System.currentTimeMillis() + 30_000L;
+        assertEquals(1L, execute("PEXPIREAT", "k", Long.toString(futureMs)).asLong());
+        assertTrue(execute("PTTL", "k").asLong() > 1000L);
+
+        // Past timestamp deletes key immediately
+        assertEquals(1L, execute("EXPIREAT", "k", "1000").asLong());
+        assertEquals(-2L, execute("TTL", "k").asLong());
+
+        // Strict integer checks reject '+10', ' 10', '10.0', '010'
+        execute("SET", "strict", "v");
+        assertEquals(RespType.ERROR, execute("EXPIRE", "strict", "+10").getType());
+        assertEquals(RespType.ERROR, execute("EXPIRE", "strict", " 10").getType());
+        assertEquals(RespType.ERROR, execute("EXPIRE", "strict", "010").getType());
+        assertEquals(RespType.ERROR, execute("EXPIRE", "strict", "10.0").getType());
     }
 }

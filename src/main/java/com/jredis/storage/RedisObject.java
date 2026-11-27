@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -35,11 +35,11 @@ public class RedisObject {
     }
 
     public static RedisObject ofHash() {
-        return new RedisObject(DataType.HASH, new LinkedHashMap<String, byte[]>());
+        return new RedisObject(DataType.HASH, new HashMap<ByteArrayWrapper, byte[]>());
     }
 
     public static RedisObject ofSet() {
-        return new RedisObject(DataType.SET, new LinkedHashSet<String>());
+        return new RedisObject(DataType.SET, new LinkedHashSet<ByteArrayWrapper>());
     }
 
     public DataType getType() {
@@ -71,19 +71,19 @@ public class RedisObject {
     }
 
     @SuppressWarnings("unchecked")
-    public Map<String, byte[]> asHash() {
+    public Map<ByteArrayWrapper, byte[]> asHash() {
         if (type != DataType.HASH) {
             return null;
         }
-        return (Map<String, byte[]>) data;
+        return (Map<ByteArrayWrapper, byte[]>) data;
     }
 
     @SuppressWarnings("unchecked")
-    public Set<String> asSet() {
+    public Set<ByteArrayWrapper> asSet() {
         if (type != DataType.SET) {
             return null;
         }
-        return (Set<String>) data;
+        return (Set<ByteArrayWrapper>) data;
     }
 
     public boolean isExpired(long now) {

@@ -1,5 +1,8 @@
+# Gradle
 .gradle/
 build/
+
+# Java / IDEs
 bin/
 out/
 .idea/
@@ -8,4 +11,15 @@ out/
 .settings/
 .classpath
 .project
+*.class
+
+# Logs & temp files
 *.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Test reports and coverage
+build/reports/
+build/test-results/
+.coverage

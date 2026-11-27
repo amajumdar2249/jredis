@@ -127,4 +127,146 @@ public class RespParserTest {
         assertEquals("mykey", val2.asArray().get(1).asString());
         assertEquals("hello world", val2.asArray().get(2).asString());
     }
+
+    @Test
+    @DisplayName("Split-at-every-byte streaming parser verification")
+    void testSplitAtEveryByte() {
+        byte[] fullCommand = "*3\r\n$3\r\nSET\r\n$5\r\nmykey\r\n$5\r\nvalue\r\n".getBytes(StandardCharsets.UTF_8);
+
+        // Test every split point from 1 to length - 1
+        for (int split = 1; split < fullCommand.length; split++) {
+            ByteBuffer buf = ByteBuffer.allocate(fullCommand.length * 2);
+            buf.put(fullCommand, 0, split);
+            buf.flip();
+
+            // Incomplete slice must return null and reset position to 0
+            assertNull(RespParser.parse(buf), "Split at byte " + split + " should return null");
+            assertEquals(0, buf.position(), "Position should reset to 0 at split " + split);
+
+            // Add remaining bytes
+            buf.compact();
+            buf.put(fullCommand, split, fullCommand.length - split);
+            buf.flip();
+
+            RespValue result = RespParser.parse(buf);
+            assertNotNull(result, "Should parse successfully after receiving all bytes");
+            assertEquals(RespType.ARRAY, result.getType());
+            assertEquals(3, result.asArray().size());
+            assertEquals("SET", result.asArray().get(0).asString());
+            assertEquals("mykey", result.asArray().get(1).asString());
+            assertEquals("value", result.asArray().get(2).asString());
+        }
+
+        // Also test feeding 1 byte at a time
+        ByteBuffer oneByteBuf = ByteBuffer.allocate(fullCommand.length + 10);
+        for (int i = 0; i < fullCommand.length - 1; i++) {
+            oneByteBuf.put(fullCommand[i]);
+            oneByteBuf.flip();
+            assertNull(RespParser.parse(oneByteBuf), "Prefix up to byte " + i + " must return null");
+            oneByteBuf.compact();
+        }
+        oneByteBuf.put(fullCommand[fullCommand.length - 1]);
+        oneByteBuf.flip();
+        RespValue finalResult = RespParser.parse(oneByteBuf);
+        assertNotNull(finalResult);
+        assertEquals(3, finalResult.asArray().size());
+    }
+
+    @Test
+    @DisplayName("Oversized, negative length, and protocol error protections")
+    void testOversizedAndNegativeLengths() {
+        // Negative bulk length other than -1
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("$-2\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Negative array count other than -1
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("*-3\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Bulk length exceeding max limit (512 MB)
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("$600000000\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Multibulk count exceeding max limit (1,048,576)
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("*2000000\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Non-numeric bulk length
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("$invalid\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Non-numeric array count
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("*foo\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Oversized inline command line exceeding 64 KB
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            byte[] huge = new byte[70 * 1024];
+            java.util.Arrays.fill(huge, (byte) 'A');
+            ByteBuffer buf = ByteBuffer.wrap(huge);
+            RespParser.parse(buf);
+        });
+    }
+
+    @Test
+    @DisplayName("Cross-protocol protection against HTTP requests")
+    void testCrossProtocolProtection() {
+        // POST request
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("POST / HTTP/1.1\r\nHost: example.com\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Line containing Host:
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("Host: 127.0.0.1:6379\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        // Full HTTP GET request stream
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("GET / HTTP/1.1\r\nHost: 127.0.0.1:6379\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            while (buf.hasRemaining()) {
+                RespValue parsed = RespParser.parse(buf);
+                if (parsed == null) break;
+            }
+        });
+
+        // Lowercase post request and lowercase host
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("  post /submit HTTP/1.1\r\nhost: evil.com\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("host: evil.com\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+    }
+
+    @Test
+    @DisplayName("Unbalanced quotes in inline commands trigger ProtocolException")
+    void testUnbalancedQuotes() {
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("SET key \"unclosed string\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+
+        assertThrows(RespParser.ProtocolException.class, () -> {
+            ByteBuffer buf = ByteBuffer.wrap("SET key 'single unclosed\r\n".getBytes(StandardCharsets.UTF_8));
+            RespParser.parse(buf);
+        });
+    }
 }

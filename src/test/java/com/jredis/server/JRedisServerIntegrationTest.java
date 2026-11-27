@@ -1,15 +1,18 @@
 package com.jredis.server;
 
 import com.jredis.config.ServerConfig;
+import com.jredis.persistence.AofManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -119,7 +122,7 @@ public class JRedisServerIntegrationTest {
     }
 
     @Test
-    @DisplayName("Concurrent client connections execute correctly")
+    @DisplayName("Concurrency smoke test with multiple client connections")
     void testConcurrentClients() throws Exception {
         int clientCount = 5;
         ExecutorService executor = Executors.newFixedThreadPool(clientCount);
@@ -160,5 +163,187 @@ public class JRedisServerIntegrationTest {
             assertTrue(future.get(), "Each client thread must succeed");
         }
         executor.shutdown();
+    }
+
+    @Test
+    @DisplayName("Protocol error sends -ERR Protocol error and closes connection")
+    void testProtocolErrorClosesConnection() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(3000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+
+            // Send invalid bulk string length (-5 is negative and not -1)
+            out.write("$-5\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            byte[] buf = new byte[1024];
+            int r = in.read(buf);
+            assertTrue(r > 0, "Server must respond with error message");
+            String resp = new String(buf, 0, r, StandardCharsets.UTF_8);
+            assertTrue(resp.startsWith("-ERR Protocol error"), "Must reply with -ERR Protocol error");
+
+            // Server must close the connection after protocol error
+            int next = in.read();
+            assertEquals(-1, next, "Connection must be closed by server on protocol error");
+        }
+    }
+
+    @Test
+    @DisplayName("Cross-protocol HTTP requests are rejected and closed")
+    void testCrossProtocolHttpClosed() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(3000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+
+            out.write("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            byte[] buf = new byte[1024];
+            int r = in.read(buf);
+            assertTrue(r > 0, "Server must respond with error");
+            String resp = new String(buf, 0, r, StandardCharsets.UTF_8);
+            assertTrue(resp.startsWith("-ERR Protocol error"), "Must reject HTTP POST route");
+
+            int next = in.read();
+            assertEquals(-1, next, "Connection must be closed after HTTP cross-protocol attack");
+        }
+    }
+
+    @Test
+    @DisplayName("Modern client handshake commands (HELLO, CLIENT, SELECT)")
+    void testHandshakeCommands() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            // HELLO 2
+            String helloResp = sendAndReceive(socket, "*2\r\n$5\r\nHELLO\r\n$1\r\n2\r\n");
+            assertTrue(helloResp.startsWith("*"), "HELLO 2 returns RESP array");
+            assertTrue(helloResp.contains("redis"));
+
+            // CLIENT SETNAME
+            String setnameResp = sendAndReceive(socket, "*3\r\n$6\r\nCLIENT\r\n$7\r\nSETNAME\r\n$8\r\ntest-cli\r\n");
+            assertEquals("+OK\r\n", setnameResp);
+
+            // SELECT 0
+            String selectResp = sendAndReceive(socket, "*2\r\n$6\r\nSELECT\r\n$1\r\n0\r\n");
+            assertEquals("+OK\r\n", selectResp);
+        }
+    }
+
+    @Test
+    @DisplayName("Slow-reader backpressure and output queue handling")
+    void testSlowReaderBackpressure() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+
+            // Send multiple pipelined commands
+            int numCommands = 50;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < numCommands; i++) {
+                sb.append("*3\r\n$3\r\nSET\r\n$3\r\nsrk\r\n$4\r\ndata\r\n");
+            }
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            // Read slowly 10 bytes at a time
+            int totalBytesRead = 0;
+            byte[] smallBuf = new byte[10];
+            int expectedBytes = numCommands * 5; // "+OK\r\n" is 5 bytes * 50 = 250 bytes
+            while (totalBytesRead < expectedBytes) {
+                int r = in.read(smallBuf);
+                if (r == -1) break;
+                totalBytesRead += r;
+                Thread.sleep(5); // Simulate slow reader
+            }
+
+            assertEquals(expectedBytes, totalBytesRead);
+        }
+    }
+
+    @Test
+    @DisplayName("Transactions MULTI, EXEC, DISCARD, nested MULTI, and EXECABORT over TCP")
+    void testTransactionsOverTcp() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(3000);
+
+            // EXEC without MULTI
+            String execErr = sendAndReceive(socket, "*1\r\n$4\r\nEXEC\r\n");
+            assertTrue(execErr.startsWith("-ERR EXEC without MULTI"));
+
+            // DISCARD without MULTI
+            String discardErr = sendAndReceive(socket, "*1\r\n$7\r\nDISCARD\r\n");
+            assertTrue(discardErr.startsWith("-ERR DISCARD without MULTI"));
+
+            // Normal MULTI -> QUEUED -> EXEC
+            assertEquals("+OK\r\n", sendAndReceive(socket, "*1\r\n$5\r\nMULTI\r\n"));
+            assertEquals("+QUEUED\r\n", sendAndReceive(socket, "*3\r\n$3\r\nSET\r\n$3\r\ntx1\r\n$2\r\nv1\r\n"));
+            assertEquals("+QUEUED\r\n", sendAndReceive(socket, "*2\r\n$4\r\nINCR\r\n$5\r\ntxcnt\r\n"));
+            assertEquals("+QUEUED\r\n", sendAndReceive(socket, "*2\r\n$3\r\nGET\r\n$3\r\ntx1\r\n"));
+
+            // Nested MULTI returns error without aborting
+            String nested = sendAndReceive(socket, "*1\r\n$5\r\nMULTI\r\n");
+            assertTrue(nested.startsWith("-ERR MULTI calls can not be nested"));
+
+            String execResp = sendAndReceive(socket, "*1\r\n$4\r\nEXEC\r\n");
+            assertTrue(execResp.startsWith("*3\r\n"));
+            assertTrue(execResp.contains("+OK\r\n"));
+            assertTrue(execResp.contains(":1\r\n"));
+            assertTrue(execResp.contains("$2\r\nv1\r\n"));
+
+            // DISCARD clears queued commands
+            assertEquals("+OK\r\n", sendAndReceive(socket, "*1\r\n$5\r\nMULTI\r\n"));
+            assertEquals("+QUEUED\r\n", sendAndReceive(socket, "*3\r\n$3\r\nSET\r\n$9\r\ndiscarded\r\n$3\r\nbad\r\n"));
+            assertEquals("+OK\r\n", sendAndReceive(socket, "*1\r\n$7\r\nDISCARD\r\n"));
+            assertEquals("$-1\r\n", sendAndReceive(socket, "*2\r\n$3\r\nGET\r\n$9\r\ndiscarded\r\n"));
+
+            // Queue-time arity error triggers EXECABORT on EXEC
+            assertEquals("+OK\r\n", sendAndReceive(socket, "*1\r\n$5\r\nMULTI\r\n"));
+            assertEquals("+QUEUED\r\n", sendAndReceive(socket, "*3\r\n$3\r\nSET\r\n$5\r\nnever\r\n$3\r\nset\r\n"));
+            String badArity = sendAndReceive(socket, "*1\r\n$3\r\nGET\r\n");
+            assertTrue(badArity.startsWith("-ERR wrong number of arguments"));
+            String execAbort = sendAndReceive(socket, "*1\r\n$4\r\nEXEC\r\n");
+            assertTrue(execAbort.startsWith("-EXECABORT"));
+            assertEquals("$-1\r\n", sendAndReceive(socket, "*2\r\n$3\r\nGET\r\n$5\r\nnever\r\n"));
+        }
+    }
+
+    @Test
+    @DisplayName("AOF persistence survives full server restart via TCP")
+    void testAofEndToEndRestart(@TempDir Path tempDir) throws Exception {
+        ServerConfig cfg1 = new ServerConfig();
+        cfg1.setHost("127.0.0.1");
+        cfg1.setPort(0);
+        cfg1.setAppendOnly(true);
+        cfg1.setDir(tempDir.toString());
+        cfg1.setAppendFilename("test.aof");
+        cfg1.setAppendFsync(AofManager.FsyncPolicy.ALWAYS);
+
+        JRedisServer s1 = new JRedisServer(cfg1);
+        s1.start();
+        try (Socket sock = new Socket("127.0.0.1", s1.getActualPort())) {
+            assertEquals("+OK\r\n", sendAndReceive(sock, "*5\r\n$3\r\nSET\r\n$7\r\npersist\r\n$5\r\nhello\r\n$2\r\nEX\r\n$3\r\n120\r\n"));
+            assertEquals(":1\r\n", sendAndReceive(sock, "*2\r\n$4\r\nINCR\r\n$3\r\nseq\r\n"));
+        } finally {
+            s1.stop();
+        }
+
+        ServerConfig cfg2 = new ServerConfig();
+        cfg2.setHost("127.0.0.1");
+        cfg2.setPort(0);
+        cfg2.setAppendOnly(true);
+        cfg2.setDir(tempDir.toString());
+        cfg2.setAppendFilename("test.aof");
+        cfg2.setAppendFsync(AofManager.FsyncPolicy.EVERYSEC);
+
+        JRedisServer s2 = new JRedisServer(cfg2);
+        s2.start();
+        try (Socket sock = new Socket("127.0.0.1", s2.getActualPort())) {
+            assertEquals("$5\r\nhello\r\n", sendAndReceive(sock, "*2\r\n$3\r\nGET\r\n$7\r\npersist\r\n"));
+            assertEquals("$1\r\n1\r\n", sendAndReceive(sock, "*2\r\n$3\r\nGET\r\n$3\r\nseq\r\n"));
+        } finally {
+            s2.stop();
+        }
     }
 }

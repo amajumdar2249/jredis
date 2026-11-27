@@ -1,40 +1,83 @@
 package com.jredis.storage;
 
+import com.jredis.observability.ActiveExpireEvent;
+import com.jredis.observability.SlowLog;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
-import java.util.Iterator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntSupplier;
 
 /**
  * In-memory storage database for jredis with passive (lazy) and active expiration.
+ * Backed by HashMap<ByteArrayWrapper, RedisObject>, an array-backed ExpireIndex,
+ * and an array-backed KeyIndex for O(COUNT) stateless cursor SCAN pagination.
  */
 public class RedisDb {
-    private final Map<String, RedisObject> store = new ConcurrentHashMap<>();
+    private static final int OPS_BUCKETS = 10;
+    private static final long OPS_BUCKET_NANOS = 100_000_000L; // 100ms per bucket = 1s window
+
+    private final Map<ByteArrayWrapper, RedisObject> store = new HashMap<>();
+    private final ExpireIndex expireIndex = new ExpireIndex();
+    private final ExpireIndex keyIndex = new ExpireIndex();
+
     private final AtomicLong totalCommandsProcessed = new AtomicLong(0);
     private final AtomicLong totalKeysExpired = new AtomicLong(0);
+    private final AtomicLong keyspaceHits = new AtomicLong(0);
+    private final AtomicLong keyspaceMisses = new AtomicLong(0);
     private final long createdAtMillis = System.currentTimeMillis();
+    private long currentTimeMillis = 0;
+
+    // 1-second sliding window ops/sec counters (single-threaded event loop)
+    private final long[] opsBucketEpoch = new long[OPS_BUCKETS];
+    private final long[] opsBucketCounts = new long[OPS_BUCKETS];
+
+    private SlowLog slowLog = new SlowLog(10_000, 128);
+    private IntSupplier connectedClientsSupplier = () -> 1;
+    private int serverPort = 6379;
 
     public RedisDb() {}
 
     /**
+     * Refreshes the cached timestamp to current wall-clock time once per command or cron tick.
+     */
+    public void refreshTime() {
+        this.currentTimeMillis = System.currentTimeMillis();
+    }
+
+    public void clearCachedTime() {
+        this.currentTimeMillis = 0;
+    }
+
+    public long getCurrentTime() {
+        return currentTimeMillis > 0 ? currentTimeMillis : System.currentTimeMillis();
+    }
+
+    public void setCurrentTime(long time) {
+        this.currentTimeMillis = time;
+    }
+
+    /**
      * Retrieves an object by key, triggering passive expiration if it has timed out.
      */
-    public RedisObject get(String key) {
+    public RedisObject get(ByteArrayWrapper key) {
         if (key == null) return null;
         RedisObject obj = store.get(key);
         if (obj == null) {
             return null;
         }
 
-        long now = System.currentTimeMillis();
+        long now = getCurrentTime();
         if (obj.isExpired(now)) {
-            store.remove(key, obj);
+            store.remove(key);
+            expireIndex.remove(key);
+            keyIndex.remove(key);
             totalKeysExpired.incrementAndGet();
             return null;
         }
@@ -42,36 +85,79 @@ public class RedisDb {
         return obj;
     }
 
+    public RedisObject get(String key) {
+        return key != null ? get(ByteArrayWrapper.of(key)) : null;
+    }
+
+    /**
+     * Retrieves an object by key and increments {@code keyspace_hits} or {@code keyspace_misses}.
+     */
+    public RedisObject getWithStats(ByteArrayWrapper key) {
+        RedisObject obj = get(key);
+        if (obj != null) {
+            keyspaceHits.incrementAndGet();
+        } else {
+            keyspaceMisses.incrementAndGet();
+        }
+        return obj;
+    }
+
+    public void recordKeyspaceHit() {
+        keyspaceHits.incrementAndGet();
+    }
+
+    public void recordKeyspaceMiss() {
+        keyspaceMisses.incrementAndGet();
+    }
+
     /**
      * Puts a key-value object into the store.
      */
-    public void put(String key, RedisObject obj) {
+    public void put(ByteArrayWrapper key, RedisObject obj) {
         if (key == null || obj == null) return;
         store.put(key, obj);
+        keyIndex.add(key);
+        if (obj.hasExpiry()) {
+            expireIndex.add(key);
+        } else {
+            expireIndex.remove(key);
+        }
+    }
+
+    public void put(String key, RedisObject obj) {
+        if (key == null || obj == null) return;
+        put(ByteArrayWrapper.of(key), obj);
     }
 
     /**
      * Deletes a single key. Returns true if key existed and was deleted.
      */
-    public boolean delete(String key) {
+    public boolean delete(ByteArrayWrapper key) {
         if (key == null) return false;
+        expireIndex.remove(key);
+        keyIndex.remove(key);
         RedisObject removed = store.remove(key);
         if (removed == null) {
             return false;
         }
-        // If it was already expired, it conceptually didn't exist
-        return !removed.isExpired(System.currentTimeMillis());
+        return !removed.isExpired(getCurrentTime());
+    }
+
+    public boolean delete(String key) {
+        return key != null && delete(ByteArrayWrapper.of(key));
     }
 
     /**
      * Deletes multiple keys. Returns count of deleted existing keys.
      */
-    public int delete(Collection<String> keys) {
+    public int delete(Collection<?> keys) {
         if (keys == null || keys.isEmpty()) return 0;
         int count = 0;
-        for (String key : keys) {
-            if (delete(key)) {
-                count++;
+        for (Object key : keys) {
+            if (key instanceof ByteArrayWrapper bw) {
+                if (delete(bw)) count++;
+            } else if (key instanceof String s) {
+                if (delete(s)) count++;
             }
         }
         return count;
@@ -80,107 +166,183 @@ public class RedisDb {
     /**
      * Checks if a key exists (passive expiration applied).
      */
-    public boolean exists(String key) {
+    public boolean exists(ByteArrayWrapper key) {
         return get(key) != null;
+    }
+
+    public boolean exists(String key) {
+        return key != null && exists(ByteArrayWrapper.of(key));
     }
 
     /**
      * Checks existence of multiple keys. Returns count of existing keys.
      */
-    public int exists(Collection<String> keys) {
+    public int exists(Collection<?> keys) {
         if (keys == null || keys.isEmpty()) return 0;
         int count = 0;
-        for (String key : keys) {
-            if (exists(key)) {
-                count++;
+        for (Object key : keys) {
+            if (key instanceof ByteArrayWrapper bw) {
+                if (exists(bw)) count++;
+            } else if (key instanceof String s) {
+                if (exists(s)) count++;
             }
         }
         return count;
     }
 
     /**
-     * Returns count of active (non-expired) keys in the database.
+     * Returns count of keys in the database.
+     * Note: Per Redis DBSIZE semantics, this includes not-yet-evicted expired keys in O(1).
      */
     public int size() {
-        cleanExpiredKeys();
         return store.size();
     }
 
     /**
-     * Clears all keys from the database.
+     * Clears all keys from the database, expire index, and key index.
      */
     public void flushDb() {
         store.clear();
+        expireIndex.clear();
+        keyIndex.clear();
     }
 
     /**
-     * Returns all active non-expired keys.
+     * Returns unmodifiable view of stored keys.
      */
-    public Set<String> keySet() {
-        cleanExpiredKeys();
-        return Collections.unmodifiableSet(new HashSet<>(store.keySet()));
+    public Set<ByteArrayWrapper> keySet() {
+        return Collections.unmodifiableSet(store.keySet());
     }
 
     /**
-     * Runs passive sweep on all keys to clean expired ones.
+     * Returns the array-backed key index for O(COUNT) cursor-based SCAN pagination.
      */
-    public void cleanExpiredKeys() {
-        long now = System.currentTimeMillis();
-        Iterator<Map.Entry<String, RedisObject>> it = store.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, RedisObject> entry = it.next();
-            if (entry.getValue().isExpired(now)) {
-                it.remove();
-                totalKeysExpired.incrementAndGet();
-            }
-        }
+    public ExpireIndex getKeyIndex() {
+        return keyIndex;
     }
 
     /**
-     * Active expiration cycle: samples up to sampleSize keys that have TTL set.
-     * Removes expired ones. Returns number of keys expired in this cycle.
+     * Active expiration cycle driven from the event loop:
+     * Samples keys from the expire index, deletes expired ones, and repeats
+     * if > 25% expired, time-boxed via monotonic {@code System.nanoTime()} to at most maxDurationMs (default 25 ms).
      */
     public int activeExpireCycle(int sampleSize) {
-        if (store.isEmpty()) return 0;
+        return activeExpireCycle(sampleSize, 25);
+    }
 
+    public int activeExpireCycle(int sampleSize, long maxDurationMs) {
+        if (expireIndex.isEmpty()) {
+            return 0;
+        }
+
+        ActiveExpireEvent jfrEvent = new ActiveExpireEvent();
+        boolean jfrEnabled = jfrEvent.isEnabled();
+        if (jfrEnabled) {
+            jfrEvent.begin();
+        }
+
+        long startNanos = System.nanoTime();
+        long maxDurationNanos = Math.max(0L, maxDurationMs) * 1_000_000L;
         long now = System.currentTimeMillis();
-        List<Map.Entry<String, RedisObject>> candidates = new ArrayList<>(sampleSize);
+        this.currentTimeMillis = now;
+        int totalExpired = 0;
+        boolean timedOut = false;
 
-        // Collect keys that have an expiration configured
-        for (Map.Entry<String, RedisObject> entry : store.entrySet()) {
-            if (entry.getValue().hasExpiry()) {
-                candidates.add(entry);
-                if (candidates.size() >= sampleSize) {
+        try {
+            while (!expireIndex.isEmpty()) {
+                int currentSampleSize = Math.min(sampleSize, expireIndex.size());
+                if (currentSampleSize <= 0) {
                     break;
                 }
-            }
-        }
 
-        if (candidates.isEmpty()) return 0;
-
-        int expiredCount = 0;
-        for (Map.Entry<String, RedisObject> entry : candidates) {
-            if (entry.getValue().isExpired(now)) {
-                if (store.remove(entry.getKey(), entry.getValue())) {
-                    expiredCount++;
-                    totalKeysExpired.incrementAndGet();
+                int expiredInBatch = 0;
+                int startIndex = ThreadLocalRandom.current().nextInt(expireIndex.size());
+                List<ByteArrayWrapper> sample = new ArrayList<>(currentSampleSize);
+                for (int i = 0; i < currentSampleSize; i++) {
+                    int idx = (startIndex + i) % expireIndex.size();
+                    sample.add(expireIndex.get(idx));
                 }
+
+                for (ByteArrayWrapper key : sample) {
+                    if (key == null) continue;
+                    RedisObject obj = store.get(key);
+                    if (obj == null) {
+                        expireIndex.remove(key);
+                        keyIndex.remove(key);
+                        continue;
+                    }
+                    if (obj.isExpired(now)) {
+                        store.remove(key);
+                        expireIndex.remove(key);
+                        keyIndex.remove(key);
+                        expiredInBatch++;
+                        totalExpired++;
+                        totalKeysExpired.incrementAndGet();
+                    }
+                }
+
+                if (expiredInBatch * 4 <= currentSampleSize) {
+                    break;
+                }
+
+                if (System.nanoTime() - startNanos >= maxDurationNanos) {
+                    timedOut = true;
+                    break;
+                }
+                now = System.currentTimeMillis();
+                this.currentTimeMillis = now;
+            }
+        } finally {
+            clearCachedTime();
+            if (jfrEnabled) {
+                jfrEvent.expiredCount = totalExpired;
+                jfrEvent.durationMicros = (System.nanoTime() - startNanos) / 1_000L;
+                jfrEvent.timedOut = timedOut;
+                jfrEvent.commit();
             }
         }
 
-        return expiredCount;
+        return totalExpired;
     }
 
     public void incrementCommandsProcessed() {
         totalCommandsProcessed.incrementAndGet();
+        long bucketEpoch = System.nanoTime() / OPS_BUCKET_NANOS;
+        int slot = (int) Math.floorMod(bucketEpoch, OPS_BUCKETS);
+        if (opsBucketEpoch[slot] != bucketEpoch) {
+            opsBucketEpoch[slot] = bucketEpoch;
+            opsBucketCounts[slot] = 1L;
+        } else {
+            opsBucketCounts[slot]++;
+        }
     }
 
     public long getTotalCommandsProcessed() {
         return totalCommandsProcessed.get();
     }
 
+    public long getInstantaneousOpsPerSec() {
+        long currentEpoch = System.nanoTime() / OPS_BUCKET_NANOS;
+        long sum = 0L;
+        for (int i = 0; i < OPS_BUCKETS; i++) {
+            long diff = currentEpoch - opsBucketEpoch[i];
+            if (diff >= 0 && diff < OPS_BUCKETS) {
+                sum += opsBucketCounts[i];
+            }
+        }
+        return sum;
+    }
+
     public long getTotalKeysExpired() {
         return totalKeysExpired.get();
+    }
+
+    public long getKeyspaceHits() {
+        return keyspaceHits.get();
+    }
+
+    public long getKeyspaceMisses() {
+        return keyspaceMisses.get();
     }
 
     public long getCreatedAtMillis() {
@@ -189,5 +351,33 @@ public class RedisDb {
 
     public long getUptimeSeconds() {
         return (System.currentTimeMillis() - createdAtMillis) / 1000;
+    }
+
+    public ExpireIndex getExpireIndex() {
+        return expireIndex;
+    }
+
+    public SlowLog getSlowLog() {
+        return slowLog;
+    }
+
+    public void setSlowLog(SlowLog slowLog) {
+        this.slowLog = slowLog != null ? slowLog : new SlowLog(10_000, 128);
+    }
+
+    public int getConnectedClientsCount() {
+        return connectedClientsSupplier.getAsInt();
+    }
+
+    public void setConnectedClientsSupplier(IntSupplier connectedClientsSupplier) {
+        this.connectedClientsSupplier = connectedClientsSupplier != null ? connectedClientsSupplier : () -> 1;
+    }
+
+    public int getServerPort() {
+        return serverPort;
+    }
+
+    public void setServerPort(int serverPort) {
+        this.serverPort = serverPort;
     }
 }

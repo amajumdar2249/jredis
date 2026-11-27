@@ -77,4 +77,27 @@ public class HashCommandsTest {
         assertTrue(items.get(1).isNull());
         assertEquals("Model 3", items.get(2).asString());
     }
+
+    @Test
+    @DisplayName("HSCAN incremental cursor pagination with MATCH and COUNT")
+    void testHscan() {
+        for (int i = 0; i < 12; i++) {
+            execute("HSET", "bigHash", "f_" + i, "v_" + i);
+        }
+        execute("HSET", "bigHash", "other", "x");
+
+        java.util.Map<String, String> found = new java.util.HashMap<>();
+        String cursor = "0";
+        do {
+            RespValue res = execute("HSCAN", "bigHash", cursor, "MATCH", "f_*", "COUNT", "5");
+            cursor = res.asArray().get(0).asString();
+            List<RespValue> flat = res.asArray().get(1).asArray();
+            for (int i = 0; i < flat.size(); i += 2) {
+                found.put(flat.get(i).asString(), flat.get(i + 1).asString());
+            }
+        } while (!"0".equals(cursor));
+
+        assertEquals(12, found.size());
+        assertFalse(found.containsKey("other"));
+    }
 }

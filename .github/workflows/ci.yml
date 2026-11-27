@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    name: JUnit 5 Unit & Integration Suite (Java 25)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build JAR and Run Tests
+        run: ./gradlew test jar --no-daemon
+
+  integration-tests:
+    name: Python E2E Socket Integration Suite (Java 25)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build JAR
+        run: ./gradlew jar --no-daemon
+      - name: Run E2E Integration Suite
+        run: python tests/integration_test.py
+
+  docker-build:
+    name: Docker Container Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build Container Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          load: true
+          tags: jredis:latest
+      - name: Verify Container Startup
+        run: |
+          docker run -d --name jredis-test -p 6379:6379 jredis:latest
+          sleep 3
+          docker logs jredis-test
+          docker stop jredis-test

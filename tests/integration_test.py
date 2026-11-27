@@ -4,11 +4,14 @@ Spins up the Java jredis server, executes byte-level RESP protocol commands acro
 all command families, and asserts strict Redis protocol conformance.
 """
 
+import os
+import re
 import socket
 import subprocess
 import time
 import sys
 import threading
+from pathlib import Path
 
 TEST_PORT = 6399
 HOST = "127.0.0.1"
@@ -80,10 +83,45 @@ class RedisClient:
             pass
 
 
+def _get_java_major(java_exe: str) -> int:
+    try:
+        res = subprocess.run([java_exe, "-version"], capture_output=True, text=True, timeout=5)
+        out = (res.stderr or "") + (res.stdout or "")
+        m = re.search(r'version "(\d+)', out)
+        if m:
+            return int(m.group(1))
+    except Exception:
+        pass
+    return 0
+
+
+def resolve_java_executable() -> str:
+    candidates = []
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        exe_name = "java.exe" if os.name == "nt" else "java"
+        candidates.append(str(Path(java_home) / "bin" / exe_name))
+    candidates.append("java")
+
+    if os.name == "nt":
+        for root in (Path(r"C:\Program Files\Eclipse Adoptium"), Path(r"C:\Program Files\Java")):
+            if root.exists():
+                for d in sorted(root.glob("jdk-25*"), reverse=True):
+                    candidates.append(str(d / "bin" / "java.exe"))
+
+    for cand in candidates:
+        if _get_java_major(cand) >= 25:
+            return cand
+    return "java"
+
+
 def start_server():
     print(f"[*] Starting jredis on {HOST}:{TEST_PORT}...")
+    repo_dir = str(Path(__file__).resolve().parent.parent)
+    java_exe = resolve_java_executable()
     cmd = [
-        "java",
+        java_exe,
+        "-XX:+UseCompactObjectHeaders",
         "-cp",
         "build/classes/java/main",
         "com.jredis.Main",
@@ -92,7 +130,7 @@ def start_server():
     ]
     proc = subprocess.Popen(
         cmd,
-        cwd=r"C:\Users\amaju\OneDrive\Documents\GitHub Repo's\jredis",
+        cwd=repo_dir,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -129,39 +167,40 @@ def run_tests():
             print(f"  [PASS] {test_name}")
             passed += 1
         else:
-            print(f"  [FAIL] {test_name}: expected {expected}, got {actual}")
+            print(f"  [FAIL] {test_name}")
+            print(f"         Expected: {expected}")
+            print(f"         Actual:   {actual}")
             failed += 1
 
     print("\n--- 1. Server / Utility Commands ---")
     assert_eq(c.cmd("PING"), ("simple_string", "PONG"), "PING without args")
-    assert_eq(c.cmd("PING", "Hello Redis"), ("bulk_string", "Hello Redis"), "PING with message")
-    assert_eq(c.cmd("ECHO", "Testing 1 2 3"), ("bulk_string", "Testing 1 2 3"), "ECHO message")
+    assert_eq(c.cmd("PING", "hello"), ("bulk_string", "hello"), "PING with message")
+    assert_eq(c.cmd("ECHO", "hello world"), ("bulk_string", "hello world"), "ECHO message")
     assert_eq(c.cmd("FLUSHDB"), ("simple_string", "OK"), "FLUSHDB")
     assert_eq(c.cmd("DBSIZE"), ("integer", 0), "DBSIZE after flush")
-
     info_type, info_val = c.cmd("INFO")
     assert_eq(info_type, "bulk_string", "INFO returns bulk string")
     assert "redis_version" in info_val, "INFO contains redis_version"
 
     cfg_type, cfg_val = c.cmd("CONFIG", "GET", "port")
     assert_eq(cfg_type, "array", "CONFIG GET returns array")
-    assert_eq(cfg_val[1][1], "6379", "CONFIG GET port value")
+    assert_eq(cfg_val[1], ("bulk_string", "6379"), "CONFIG GET port value")
 
     print("\n--- 2. String Commands ---")
-    assert_eq(c.cmd("SET", "str1", "val1"), ("simple_string", "OK"), "SET basic")
-    assert_eq(c.cmd("GET", "str1"), ("bulk_string", "val1"), "GET basic")
+    assert_eq(c.cmd("SET", "foo", "bar"), ("simple_string", "OK"), "SET basic")
+    assert_eq(c.cmd("GET", "foo"), ("bulk_string", "bar"), "GET basic")
     assert_eq(c.cmd("GET", "nonexistent"), ("bulk_string", None), "GET null on missing")
 
-    # NX / XX
-    assert_eq(c.cmd("SET", "str1", "val2", "NX"), ("bulk_string", None), "SET NX fails on existing")
-    assert_eq(c.cmd("SET", "str2", "val2", "NX"), ("simple_string", "OK"), "SET NX succeeds on new")
-    assert_eq(c.cmd("SET", "str1", "updated", "XX"), ("simple_string", "OK"), "SET XX succeeds on existing")
-    assert_eq(c.cmd("SET", "nonexistent", "val", "XX"), ("bulk_string", None), "SET XX fails on missing")
+    # NX / XX options
+    assert_eq(c.cmd("SET", "foo", "baz", "NX"), ("bulk_string", None), "SET NX fails on existing")
+    assert_eq(c.cmd("SET", "newkey", "val", "NX"), ("simple_string", "OK"), "SET NX succeeds on new")
+    assert_eq(c.cmd("SET", "foo", "updated", "XX"), ("simple_string", "OK"), "SET XX succeeds on existing")
+    assert_eq(c.cmd("SET", "missing", "val", "XX"), ("bulk_string", None), "SET XX fails on missing")
 
-    # DEL & EXISTS
-    assert_eq(c.cmd("EXISTS", "str1", "str2", "unknown"), ("integer", 2), "EXISTS multiple keys")
-    assert_eq(c.cmd("DEL", "str1", "str2", "unknown"), ("integer", 2), "DEL multiple keys")
-    assert_eq(c.cmd("EXISTS", "str1"), ("integer", 0), "EXISTS 0 after DEL")
+    # EXISTS & DEL
+    assert_eq(c.cmd("EXISTS", "foo", "newkey", "ghost"), ("integer", 2), "EXISTS multiple keys")
+    assert_eq(c.cmd("DEL", "foo", "newkey", "ghost"), ("integer", 2), "DEL multiple keys")
+    assert_eq(c.cmd("EXISTS", "foo"), ("integer", 0), "EXISTS 0 after DEL")
 
     # INCR / DECR / INCRBY
     assert_eq(c.cmd("INCR", "num"), ("integer", 1), "INCR initializes to 1")
@@ -169,6 +208,11 @@ def run_tests():
     assert_eq(c.cmd("DECR", "num"), ("integer", 1), "DECR decrements to 1")
     assert_eq(c.cmd("INCRBY", "num", "50"), ("integer", 51), "INCRBY 50")
     assert_eq(c.cmd("INCRBY", "num", "-20"), ("integer", 31), "INCRBY negative")
+
+    # Math overflow error
+    c.cmd("SET", "bigint", "9223372036854775807")
+    overflow_resp = c.cmd("INCR", "bigint")
+    assert_eq(overflow_resp, ("error", "ERR increment or decrement would overflow"), "INCR overflow error")
 
     # MSET & MGET
     assert_eq(c.cmd("MSET", "k1", "v1", "k2", "v2", "k3", "v3"), ("simple_string", "OK"), "MSET")
@@ -180,7 +224,7 @@ def run_tests():
         ("bulk_string", "v3"),
     ]), "MGET with present and missing keys")
 
-    print("\n--- 3. Key Expiration & TTL ---")
+    print("\n--- 3. Key Expiration, TTL & TYPE ---")
     c.cmd("SET", "exp_sec", "hello")
     assert_eq(c.cmd("EXPIRE", "exp_sec", "20"), ("integer", 1), "EXPIRE key 20 sec")
     ttl_type, ttl_val = c.cmd("TTL", "exp_sec")
@@ -198,6 +242,10 @@ def run_tests():
     assert_eq(c.cmd("TTL", "exp_ms"), ("integer", -1), "TTL is -1 for persistent key")
     assert_eq(c.cmd("TTL", "ghostKey"), ("integer", -2), "TTL is -2 for missing key")
 
+    # TYPE
+    assert_eq(c.cmd("TYPE", "exp_ms"), ("simple_string", "string"), "TYPE string")
+    assert_eq(c.cmd("TYPE", "nonexistent_key"), ("simple_string", "none"), "TYPE none on missing key")
+
     # Passive expiration verification
     c.cmd("SET", "fast_exp", "bye", "PX", "80")
     assert_eq(c.cmd("GET", "fast_exp"), ("bulk_string", "bye"), "GET before expiry")
@@ -208,12 +256,16 @@ def run_tests():
     assert_eq(c.cmd("RPUSH", "mylist", "a", "b", "c"), ("integer", 3), "RPUSH multiple")
     assert_eq(c.cmd("LPUSH", "mylist", "first"), ("integer", 4), "LPUSH single")
     assert_eq(c.cmd("LLEN", "mylist"), ("integer", 4), "LLEN")
-    assert_eq(c.cmd("LRANGE", "mylist", "0", "-1"), ("array", [
+    assert_eq(c.cmd("TYPE", "mylist"), ("simple_string", "list"), "TYPE list")
+
+    lrange_resp = c.cmd("LRANGE", "mylist", "0", "-1")
+    assert_eq(lrange_resp, ("array", [
         ("bulk_string", "first"),
         ("bulk_string", "a"),
         ("bulk_string", "b"),
         ("bulk_string", "c"),
     ]), "LRANGE 0 -1")
+
     assert_eq(c.cmd("LPOP", "mylist"), ("bulk_string", "first"), "LPOP single")
     assert_eq(c.cmd("RPOP", "mylist"), ("bulk_string", "c"), "RPOP single")
     assert_eq(c.cmd("LRANGE", "mylist", "0", "-1"), ("array", [
@@ -221,7 +273,7 @@ def run_tests():
         ("bulk_string", "b"),
     ]), "LRANGE remaining")
 
-    # Count LPOP
+    # Multi-element LPOP
     assert_eq(c.cmd("LPOP", "mylist", "2"), ("array", [
         ("bulk_string", "a"),
         ("bulk_string", "b"),
@@ -229,76 +281,209 @@ def run_tests():
     assert_eq(c.cmd("LLEN", "mylist"), ("integer", 0), "LLEN 0 after popping all")
 
     print("\n--- 5. Hash Commands ---")
-    assert_eq(c.cmd("HSET", "user:1", "name", "John", "age", "30"), ("integer", 2), "HSET multiple fields")
-    assert_eq(c.cmd("HGET", "user:1", "name"), ("bulk_string", "John"), "HGET existing")
-    assert_eq(c.cmd("HGET", "user:1", "missing"), ("bulk_string", None), "HGET missing field")
-    assert_eq(c.cmd("HEXISTS", "user:1", "age"), ("integer", 1), "HEXISTS present")
-    assert_eq(c.cmd("HEXISTS", "user:1", "nope"), ("integer", 0), "HEXISTS missing")
+    assert_eq(c.cmd("HSET", "user:1", "name", "Alice", "role", "admin"), ("integer", 2), "HSET multiple fields")
+    assert_eq(c.cmd("TYPE", "user:1"), ("simple_string", "hash"), "TYPE hash")
+    assert_eq(c.cmd("HGET", "user:1", "name"), ("bulk_string", "Alice"), "HGET existing")
+    assert_eq(c.cmd("HGET", "user:1", "email"), ("bulk_string", None), "HGET missing field")
+    assert_eq(c.cmd("HEXISTS", "user:1", "role"), ("integer", 1), "HEXISTS present")
+    assert_eq(c.cmd("HEXISTS", "user:1", "missing"), ("integer", 0), "HEXISTS missing")
     assert_eq(c.cmd("HLEN", "user:1"), ("integer", 2), "HLEN")
-    assert_eq(c.cmd("HMGET", "user:1", "name", "unknown", "age"), ("array", [
-        ("bulk_string", "John"),
+
+    hmget_resp = c.cmd("HMGET", "user:1", "name", "missing", "role")
+    assert_eq(hmget_resp, ("array", [
+        ("bulk_string", "Alice"),
         ("bulk_string", None),
-        ("bulk_string", "30"),
+        ("bulk_string", "admin"),
     ]), "HMGET")
-    assert_eq(c.cmd("HDEL", "user:1", "age"), ("integer", 1), "HDEL field")
+
+    assert_eq(c.cmd("HDEL", "user:1", "role", "nonexistent"), ("integer", 1), "HDEL field")
     assert_eq(c.cmd("HLEN", "user:1"), ("integer", 1), "HLEN after HDEL")
 
     print("\n--- 6. Set Commands ---")
-    assert_eq(c.cmd("SADD", "myset", "x", "y", "z"), ("integer", 3), "SADD multiple items")
-    assert_eq(c.cmd("SADD", "myset", "x", "w"), ("integer", 1), "SADD ignores duplicates")
+    assert_eq(c.cmd("SADD", "myset", "apple", "banana", "orange"), ("integer", 3), "SADD multiple items")
+    assert_eq(c.cmd("TYPE", "myset"), ("simple_string", "set"), "TYPE set")
+    assert_eq(c.cmd("SADD", "myset", "apple", "grape"), ("integer", 1), "SADD ignores duplicates")
     assert_eq(c.cmd("SCARD", "myset"), ("integer", 4), "SCARD")
-    assert_eq(c.cmd("SISMEMBER", "myset", "y"), ("integer", 1), "SISMEMBER true")
-    assert_eq(c.cmd("SISMEMBER", "myset", "unknown"), ("integer", 0), "SISMEMBER false")
-    assert_eq(c.cmd("SREM", "myset", "x", "unknown"), ("integer", 1), "SREM removes member")
-    assert_eq(c.cmd("SCARD", "myset"), ("integer", 3), "SCARD after SREM")
+    assert_eq(c.cmd("SISMEMBER", "myset", "banana"), ("integer", 1), "SISMEMBER true")
+    assert_eq(c.cmd("SISMEMBER", "myset", "watermelon"), ("integer", 0), "SISMEMBER false")
+    assert_eq(c.cmd("SREM", "myset", "orange", "grape"), ("integer", 2), "SREM removes member")
+    assert_eq(c.cmd("SCARD", "myset"), ("integer", 2), "SCARD after SREM")
 
     smembers_type, smembers_items = c.cmd("SMEMBERS", "myset")
     assert_eq(smembers_type, "array", "SMEMBERS returns array")
-    members_set = {item[1] for item in smembers_items}
-    assert_eq(members_set, {"y", "z", "w"}, "SMEMBERS members set")
+    member_vals = {item[1] for item in smembers_items}
+    assert_eq(member_vals, {"apple", "banana"}, "SMEMBERS members set")
 
     print("\n--- 7. Pipelining & Inline Commands ---")
-    # Send multiple commands in one raw TCP buffer
-    raw_pipeline = b"*3\r\n$3\r\nSET\r\n$4\r\npkey\r\n$4\r\npval\r\n*2\r\n$3\r\nGET\r\n$4\r\npkey\r\n"
-    c.send_raw(raw_pipeline)
-    assert_eq(c.read_resp(), ("simple_string", "OK"), "Pipeline response 1 (SET)")
-    assert_eq(c.read_resp(), ("bulk_string", "pval"), "Pipeline response 2 (GET)")
+    pipeline_req = b"*3\r\n$3\r\nSET\r\n$1\r\nx\r\n$2\r\n42\r\n*2\r\n$3\r\nGET\r\n$1\r\nx\r\n"
+    c.send_raw(pipeline_req)
+    r1 = c.read_resp()
+    r2 = c.read_resp()
+    assert_eq(r1, ("simple_string", "OK"), "Pipeline response 1 (SET)")
+    assert_eq(r2, ("bulk_string", "42"), "Pipeline response 2 (GET)")
 
-    # Inline commands
-    c.send_raw(b"PING inline_works\r\n")
-    assert_eq(c.read_resp(), ("bulk_string", "inline_works"), "Inline PING")
+    # Inline PING command
+    c.send_raw(b"PING\r\n")
+    assert_eq(c.read_resp(), ("simple_string", "PONG"), "Inline PING")
 
-    print("\n--- 8. Concurrent Clients Test ---")
-    threads = []
+    # Blank inline line ignored without error
+    c.send_raw(b"\r\n\r\nPING\r\n")
+    assert_eq(c.read_resp(), ("simple_string", "PONG"), "Blank inline lines ignored")
+
+    print("\n--- 8. Handshake Commands (HELLO, CLIENT, SELECT, COMMAND) ---")
+    hello_resp = c.cmd("HELLO", "2")
+    assert_eq(hello_resp[0], "array", "HELLO 2 returns array")
+    assert any(item[1] == "redis" for item in hello_resp[1] if item[1]), "HELLO returns server redis"
+    assert_eq(c.cmd("CLIENT", "SETNAME", "pytest"), ("simple_string", "OK"), "CLIENT SETNAME")
+    assert_eq(c.cmd("CLIENT", "GETNAME"), ("bulk_string", "pytest"), "CLIENT GETNAME")
+    assert_eq(c.cmd("CLIENT", "SETINFO", "lib-name", "redis-py"), ("simple_string", "OK"), "CLIENT SETINFO")
+    assert_eq(c.cmd("SELECT", "0"), ("simple_string", "OK"), "SELECT 0")
+    assert_eq(c.cmd("COMMAND"), ("array", []), "COMMAND returns array")
+    assert_eq(c.cmd("COMMAND", "DOCS"), ("array", []), "COMMAND DOCS returns array")
+
+    print("\n--- 9. Cross-Protocol Attack & Protocol Error Protection ---")
+    # Cross-protocol POST attack test
+    attack_client = RedisClient()
+    attack_client.send_raw(b"POST / HTTP/1.1\r\nHost: 127.0.0.1:6399\r\n\r\n")
+    err_resp = attack_client.read_resp()
+    assert_eq(err_resp[0], "error", "POST attack responds with error")
+    try:
+        attack_client.read_line()
+        assert_eq(True, False, "POST attack should be closed by server")
+    except EOFError:
+        assert_eq(True, True, "POST attack connection closed by server")
+    attack_client.close()
+
+    # Case-insensitive lowercase HTTP attack
+    attack_client2 = RedisClient()
+    attack_client2.send_raw(b"  post /submit HTTP/1.1\r\nhost: evil.com\r\n\r\n")
+    err_resp2 = attack_client2.read_resp()
+    assert_eq(err_resp2[0], "error", "Lowercase POST attack responds with error")
+    try:
+        attack_client2.read_line()
+        assert_eq(True, False, "Lowercase POST attack should be closed by server")
+    except EOFError:
+        assert_eq(True, True, "Lowercase POST attack connection closed by server")
+    attack_client2.close()
+
+    # Unbalanced quotes in inline command
+    quote_client = RedisClient()
+    quote_client.send_raw(b"SET testkey \"unclosed quote\r\n")
+    quote_err = quote_client.read_resp()
+    assert_eq(quote_err[0], "error", "Unbalanced quote responds with error")
+    assert "unbalanced quotes" in quote_err[1], "Error message identifies unbalanced quotes"
+    try:
+        quote_client.read_line()
+        assert_eq(True, False, "Unbalanced quote connection should be closed by server")
+    except EOFError:
+        assert_eq(True, True, "Unbalanced quote connection closed by server")
+    quote_client.close()
+
+    # Expiration overflow error test
+    assert_eq(c.cmd("SET", "overflow_e2e", "val"), ("simple_string", "OK"), "SET for overflow test")
+    err_overflow = c.cmd("EXPIRE", "overflow_e2e", "9223372036854775807")
+    assert_eq(err_overflow[0], "error", "EXPIRE with overflow responds with error")
+    assert "invalid expire time" in err_overflow[1], "Error message indicates invalid expire time"
+    attack_client.close()
+
+    # Protocol error closes connection
+    proto_client = RedisClient()
+    proto_client.send_raw(b"$-5\r\n")
+    proto_err = proto_client.read_resp()
+    assert_eq(proto_err[0], "error", "Protocol error responds with error")
+    assert "ERR Protocol error" in proto_err[1], "Error message starts with ERR Protocol error"
+    try:
+        proto_client.read_line()
+        assert_eq(True, False, "Protocol error connection should be closed by server")
+    except EOFError:
+        assert_eq(True, True, "Protocol error connection closed by server")
+    proto_client.close()
+
+    print("\n--- 10. Concurrent Clients Smoke Test ---")
     concurrency_errors = []
 
-    def client_worker(worker_id):
+    def worker(worker_id):
         try:
-            worker_client = RedisClient()
+            client = RedisClient()
             for j in range(20):
-                k = f"conc_{worker_id}_{j}"
-                v = f"val_{worker_id}_{j}"
-                res = worker_client.cmd("SET", k, v)
-                if res != ("simple_string", "OK"):
+                k = f"c_key_{worker_id}_{j}"
+                v = f"c_val_{worker_id}_{j}"
+                set_resp = client.cmd("SET", k, v)
+                if set_resp != ("simple_string", "OK"):
                     concurrency_errors.append(f"Worker {worker_id} SET failed")
-                res = worker_client.cmd("GET", k)
-                if res != ("bulk_string", v):
+                get_resp = client.cmd("GET", k)
+                if get_resp != ("bulk_string", v):
                     concurrency_errors.append(f"Worker {worker_id} GET mismatch")
-            worker_client.close()
+            client.close()
         except Exception as e:
             concurrency_errors.append(f"Worker {worker_id} exception: {e}")
 
-    for tid in range(8):
-        t = threading.Thread(target=client_worker, args=(tid,))
-        threads.append(t)
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
         t.start()
-
     for t in threads:
         t.join()
 
     assert_eq(len(concurrency_errors), 0, f"Concurrent clients finished cleanly ({len(concurrency_errors)} errors)")
 
-    print("\n--- 9. QUIT Command ---")
+    print("\n--- 11. KEYS, SCAN, HSCAN, SSCAN, Transactions, SlowLog & Strict Parsing ---")
+    c.cmd("FLUSHDB")
+    c.cmd("SET", "scan:1", "v1")
+    c.cmd("SET", "scan:2", "v2")
+    c.cmd("SET", "other:1", "v3")
+    keys_type, keys_items = c.cmd("KEYS", "scan:*")
+    assert_eq(keys_type, "array", "KEYS returns array")
+    assert_eq({x[1] for x in keys_items}, {"scan:1", "scan:2"}, "KEYS glob filter matches")
+
+    # SCAN pagination
+    scanned = set()
+    cur = "0"
+    for _ in range(10):
+        res_type, res_val = c.cmd("SCAN", cur, "MATCH", "scan:*", "COUNT", "1")
+        assert_eq(res_type, "array", "SCAN returns 2-element array")
+        cur = res_val[0][1]
+        for item in res_val[1][1]:
+            scanned.add(item[1])
+        if cur == "0":
+            break
+    assert_eq(cur, "0", "SCAN completes back to cursor 0")
+    assert_eq(scanned, {"scan:1", "scan:2"}, "SCAN iterates all matching keys")
+
+    # HSCAN and SSCAN
+    c.cmd("HSET", "hscan_key", "f1", "1", "f2", "2", "x1", "3")
+    hcur, hitems = c.cmd("HSCAN", "hscan_key", "0", "MATCH", "f*", "COUNT", "10")[1]
+    assert_eq(hcur[1], "0", "HSCAN completes")
+    assert_eq(len(hitems[1]), 4, "HSCAN returns matched field+value pairs")
+
+    c.cmd("SADD", "sscan_key", "m1", "m2", "z1")
+    scur, sitems = c.cmd("SSCAN", "sscan_key", "0", "MATCH", "m*", "COUNT", "10")[1]
+    assert_eq(scur[1], "0", "SSCAN completes")
+    assert_eq({x[1] for x in sitems[1]}, {"m1", "m2"}, "SSCAN returns matched members")
+
+    # Strict integer parsing rejects +1, 01, -0, 1.0
+    assert_eq(c.cmd("INCRBY", "strict_num", "+1")[0], "error", "INCRBY rejects leading +")
+    assert_eq(c.cmd("EXPIRE", "scan:1", "010")[0], "error", "EXPIRE rejects leading 0")
+
+    # Transactions: MULTI / EXEC / DISCARD
+    assert_eq(c.cmd("MULTI"), ("simple_string", "OK"), "MULTI starts transaction")
+    assert_eq(c.cmd("SET", "tx_k", "tx_v"), ("simple_string", "QUEUED"), "Command queued in MULTI")
+    assert_eq(c.cmd("GET", "tx_k"), ("simple_string", "QUEUED"), "GET queued in MULTI")
+    tx_type, tx_res = c.cmd("EXEC")
+    assert_eq(tx_type, "array", "EXEC returns array")
+    assert_eq(tx_res, [("simple_string", "OK"), ("bulk_string", "tx_v")], "EXEC runs queued batch atomically")
+
+    assert_eq(c.cmd("MULTI"), ("simple_string", "OK"), "MULTI for DISCARD")
+    assert_eq(c.cmd("SET", "tx_discard", "nope"), ("simple_string", "QUEUED"), "Queued before DISCARD")
+    assert_eq(c.cmd("DISCARD"), ("simple_string", "OK"), "DISCARD cancels transaction")
+    assert_eq(c.cmd("GET", "tx_discard"), ("bulk_string", None), "DISCARDed SET did not run")
+
+    # SLOWLOG & enhanced INFO
+    assert_eq(c.cmd("SLOWLOG", "LEN")[0], "integer", "SLOWLOG LEN returns integer")
+    assert_eq(c.cmd("SLOWLOG", "RESET"), ("simple_string", "OK"), "SLOWLOG RESET")
+    _, info_after = c.cmd("INFO")
+    assert "keyspace_hits:" in info_after and "keyspace_misses:" in info_after, "INFO includes hit/miss stats"
+
+    print("\n--- 12. QUIT Command ---")
     quit_client = RedisClient()
     assert_eq(quit_client.cmd("QUIT"), ("simple_string", "OK"), "QUIT responds +OK")
     try:

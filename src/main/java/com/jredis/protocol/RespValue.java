@@ -1,5 +1,7 @@
 package com.jredis.protocol;
 
+import com.jredis.storage.ByteArrayWrapper;
+import com.jredis.util.RedisNumbers;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -132,6 +134,11 @@ public final class RespValue {
         return null;
     }
 
+    public ByteArrayWrapper asWrapper() {
+        byte[] bytes = asBytes();
+        return bytes != null ? ByteArrayWrapper.of(bytes) : null;
+    }
+
     public long asLong() {
         if (value instanceof Long l) {
             return l;
@@ -140,7 +147,7 @@ public final class RespValue {
         if (s == null) {
             throw new NumberFormatException("Null value cannot be converted to long");
         }
-        return Long.parseLong(s);
+        return RedisNumbers.parseStrictLong(s);
     }
 
     @SuppressWarnings("unchecked")

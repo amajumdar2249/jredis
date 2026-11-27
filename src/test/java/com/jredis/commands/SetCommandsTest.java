@@ -73,4 +73,26 @@ public class SetCommandsTest {
         assertEquals(1L, execute("SREM", "colors", "green").asLong());
         assertEquals(0L, execute("EXISTS", "colors").asLong());
     }
+
+    @Test
+    @DisplayName("SSCAN incremental cursor pagination with MATCH and COUNT")
+    void testSscan() {
+        for (int i = 0; i < 10; i++) {
+            execute("SADD", "bigSet", "m_" + i);
+        }
+        execute("SADD", "bigSet", "skip");
+
+        java.util.Set<String> found = new java.util.HashSet<>();
+        String cursor = "0";
+        do {
+            RespValue res = execute("SSCAN", "bigSet", cursor, "MATCH", "m_*", "COUNT", "3");
+            cursor = res.asArray().get(0).asString();
+            for (RespValue item : res.asArray().get(1).asArray()) {
+                found.add(item.asString());
+            }
+        } while (!"0".equals(cursor));
+
+        assertEquals(10, found.size());
+        assertFalse(found.contains("skip"));
+    }
 }
