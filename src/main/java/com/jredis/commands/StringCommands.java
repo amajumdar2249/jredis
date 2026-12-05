@@ -117,7 +117,7 @@ public class StringCommands {
             return RespValue.nullBulkString();
         }
 
-        if (hasExpiryOption && expireAtMillis <= db.getCurrentTime()) {
+        if (!db.isReplaying() && hasExpiryOption && expireAtMillis <= db.getCurrentTime()) {
             db.delete(key);
             return RespValue.ok();
         }
@@ -151,6 +151,11 @@ public class StringCommands {
         if (args.size() < 2) {
             return RespValue.error("ERR wrong number of arguments for 'del' command");
         }
+        for (int i = 1; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
+        }
         int count = 0;
         for (int i = 1; i < args.size(); i++) {
             if (db.delete(args.get(i).asWrapper())) {
@@ -163,6 +168,11 @@ public class StringCommands {
     public static RespValue exists(ClientConnection client, RedisDb db, List<RespValue> args) {
         if (args.size() < 2) {
             return RespValue.error("ERR wrong number of arguments for 'exists' command");
+        }
+        for (int i = 1; i < args.size(); i++) {
+            if (args.get(i).isNull()) {
+                return RespValue.error("ERR syntax error");
+            }
         }
         int count = 0;
         for (int i = 1; i < args.size(); i++) {
@@ -177,6 +187,9 @@ public class StringCommands {
         if (args.size() != 2) {
             return RespValue.error("ERR wrong number of arguments for 'incr' command");
         }
+        if (args.get(1).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
         return applyIncr(db, args.get(1).asWrapper(), 1L);
     }
 
@@ -184,12 +197,18 @@ public class StringCommands {
         if (args.size() != 2) {
             return RespValue.error("ERR wrong number of arguments for 'decr' command");
         }
+        if (args.get(1).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
         return applyIncr(db, args.get(1).asWrapper(), -1L);
     }
 
     public static RespValue incrby(ClientConnection client, RedisDb db, List<RespValue> args) {
         if (args.size() != 3) {
             return RespValue.error("ERR wrong number of arguments for 'incrby' command");
+        }
+        if (args.get(1).isNull() || args.get(2).isNull()) {
+            return RespValue.error("ERR syntax error");
         }
         long delta;
         try {

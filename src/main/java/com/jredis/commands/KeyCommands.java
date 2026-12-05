@@ -24,6 +24,9 @@ public class KeyCommands {
         if (args.size() != 3) {
             return RespValue.error("ERR wrong number of arguments for 'expire' command");
         }
+        if (args.get(1).isNull() || args.get(2).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         long seconds;
         try {
@@ -59,6 +62,9 @@ public class KeyCommands {
         if (args.size() != 3) {
             return RespValue.error("ERR wrong number of arguments for 'pexpire' command");
         }
+        if (args.get(1).isNull() || args.get(2).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         long millis;
         try {
@@ -93,6 +99,9 @@ public class KeyCommands {
         if (args.size() != 3) {
             return RespValue.error("ERR wrong number of arguments for 'expireat' command");
         }
+        if (args.get(1).isNull() || args.get(2).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         long unixSeconds;
         try {
@@ -115,6 +124,9 @@ public class KeyCommands {
         if (args.size() != 3) {
             return RespValue.error("ERR wrong number of arguments for 'pexpireat' command");
         }
+        if (args.get(1).isNull() || args.get(2).isNull()) {
+            return RespValue.error("ERR syntax error");
+        }
         ByteArrayWrapper key = args.get(1).asWrapper();
         long expireAtMillis;
         try {
@@ -132,7 +144,7 @@ public class KeyCommands {
             return RespValue.integer(0);
         }
 
-        if (expireAtMillis <= db.getCurrentTime()) {
+        if (!db.isReplaying() && expireAtMillis <= db.getCurrentTime()) {
             db.delete(key);
             return RespValue.integer(1);
         }
@@ -169,6 +181,9 @@ public class KeyCommands {
     public static RespValue persist(ClientConnection client, RedisDb db, List<RespValue> args) {
         if (args.size() != 2) {
             return RespValue.error("ERR wrong number of arguments for 'persist' command");
+        }
+        if (args.get(1).isNull()) {
+            return RespValue.error("ERR syntax error");
         }
         ByteArrayWrapper key = args.get(1).asWrapper();
         RedisObject obj = db.get(key);

@@ -6,6 +6,7 @@ import com.jredis.protocol.RespType;
 import com.jredis.protocol.RespValue;
 import com.jredis.server.ClientConnection;
 import com.jredis.storage.ByteArrayWrapper;
+import com.jredis.storage.DataType;
 import com.jredis.storage.RedisDb;
 import com.jredis.storage.RedisObject;
 import com.jredis.util.LogSanitizer;
@@ -207,6 +208,9 @@ public class CommandRegistry {
 
     private RespValue handleMulti(ClientConnection client, List<RespValue> args) {
         if (args.size() != 1) {
+            if (client != null && client.isInMulti()) {
+                client.markMultiDirty();
+            }
             return RespValue.error("ERR wrong number of arguments for 'multi' command");
         }
         if (client == null) {
@@ -221,6 +225,9 @@ public class CommandRegistry {
 
     private RespValue handleDiscard(ClientConnection client, List<RespValue> args) {
         if (args.size() != 1) {
+            if (client != null && client.isInMulti()) {
+                client.markMultiDirty();
+            }
             return RespValue.error("ERR wrong number of arguments for 'discard' command");
         }
         if (client == null || !client.isInMulti()) {
@@ -232,6 +239,9 @@ public class CommandRegistry {
 
     private RespValue handleExec(ClientConnection client, RedisDb db, List<RespValue> args) {
         if (args.size() != 1) {
+            if (client != null && client.isInMulti()) {
+                client.markMultiDirty();
+            }
             return RespValue.error("ERR wrong number of arguments for 'exec' command");
         }
         if (client == null || !client.isInMulti()) {
@@ -269,7 +279,15 @@ public class CommandRegistry {
         }
 
         if (aofManager != null && !aofManager.isReplaying() && !aofBatch.isEmpty()) {
-            aofManager.appendCommands(aofBatch);
+            List<RespValue> framedBatch = new ArrayList<>(aofBatch.size() + 2);
+            framedBatch.add(RespValue.array(RespValue.bulkString("MULTI")));
+            framedBatch.addAll(aofBatch);
+            framedBatch.add(RespValue.array(RespValue.bulkString("EXEC")));
+            try {
+                aofManager.appendCommands(framedBatch);
+            } catch (RuntimeException aofErr) {
+                return RespValue.error("ERR AOF persistence failed: " + LogSanitizer.sanitize(aofErr.getMessage()));
+            }
         }
 
         return RespValue.array(results);
@@ -318,7 +336,11 @@ public class CommandRegistry {
             List<RespValue> mutations = new ArrayList<>(2);
             collectAofMutations(db, cmdUpper, command, response, mutations);
             if (!mutations.isEmpty()) {
-                aofManager.appendCommands(mutations);
+                try {
+                    aofManager.appendCommands(mutations);
+                } catch (RuntimeException aofErr) {
+                    return RespValue.error("ERR AOF persistence failed: " + LogSanitizer.sanitize(aofErr.getMessage()));
+                }
             }
         }
 
@@ -373,14 +395,19 @@ public class CommandRegistry {
                     // Past EXAT/PXAT deleted key
                     out.add(RespValue.array(RespValue.bulkString("DEL"), args.get(1)));
                 } else {
-                    out.add(RespValue.array(RespValue.bulkString("SET"), args.get(1), args.get(2)));
-                    if (obj.hasExpiry()) {
-                        out.add(RespValue.array(
-                                RespValue.bulkString("PEXPIREAT"),
-                                args.get(1),
-                                RespValue.bulkString(Long.toString(obj.getExpireAtMillis()))
-                        ));
-                    }
+                    appendSetWithOptionalExpiry(out, args.get(1), args.get(2), obj);
+                }
+                break;
+            }
+            case "INCR":
+            case "DECR":
+            case "INCRBY": {
+                ByteArrayWrapper key = args.get(1).asWrapper();
+                RedisObject obj = db.get(key);
+                if (obj == null) {
+                    out.add(RespValue.array(RespValue.bulkString("DEL"), args.get(1)));
+                } else if (obj.getType() == DataType.STRING) {
+                    appendSetWithOptionalExpiry(out, args.get(1), RespValue.bulkString(obj.asStringBytes()), obj);
                 }
                 break;
             }
@@ -422,6 +449,20 @@ public class CommandRegistry {
             default:
                 out.add(originalCommand);
                 break;
+        }
+    }
+
+    private static void appendSetWithOptionalExpiry(List<RespValue> out, RespValue keyArg, RespValue valueArg, RedisObject obj) {
+        if (obj.hasExpiry()) {
+            out.add(RespValue.array(
+                    RespValue.bulkString("SET"),
+                    keyArg,
+                    valueArg,
+                    RespValue.bulkString("PXAT"),
+                    RespValue.bulkString(Long.toString(obj.getExpireAtMillis()))
+            ));
+        } else {
+            out.add(RespValue.array(RespValue.bulkString("SET"), keyArg, valueArg));
         }
     }
 }

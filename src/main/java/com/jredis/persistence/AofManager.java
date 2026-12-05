@@ -3,6 +3,7 @@ package com.jredis.persistence;
 import com.jredis.commands.CommandRegistry;
 import com.jredis.protocol.RespParser;
 import com.jredis.protocol.RespSerializer;
+import com.jredis.protocol.RespType;
 import com.jredis.protocol.RespValue;
 import com.jredis.storage.RedisDb;
 import com.jredis.util.LogSanitizer;
@@ -16,6 +17,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -83,11 +85,14 @@ public class AofManager implements AutoCloseable {
             long fileSize = channel.size();
             if (fileSize > 0) {
                 replaying = true;
+                db.setReplaying(true);
                 try {
                     replayedCount = replayExisting(db, registry, maxBulkLength, maxMultiBulkCount, maxInlineLength);
                 } finally {
+                    db.setReplaying(false);
                     replaying = false;
                 }
+                db.purgeAllExpired(System.currentTimeMillis());
             }
 
             channel.position(channel.size());
@@ -109,6 +114,9 @@ public class AofManager implements AutoCloseable {
         long lastValidOffset = 0;
         int commandsReplayed = 0;
         boolean truncatingTail = false;
+        boolean inMultiBlock = false;
+        long txStartOffset = 0;
+        List<RespValue> multiCommands = new ArrayList<>();
 
         while (true) {
             int bytesRead = channel.read(buf);
@@ -137,11 +145,79 @@ public class AofManager implements AutoCloseable {
                 }
 
                 int consumed = buf.position() - posBefore;
-                lastValidOffset = bufferFileStartOffset + posBefore + consumed;
+                long cmdStartOffset = bufferFileStartOffset + posBefore;
+                lastValidOffset = cmdStartOffset + consumed;
 
-                if (cmd.asArray() != null && !cmd.asArray().isEmpty()) {
-                    registry.executeForReplay(db, cmd);
-                    commandsReplayed++;
+                List<RespValue> arr = cmd.asArray();
+                if (arr == null || arr.isEmpty()) {
+                    continue;
+                }
+
+                String cmdRaw = arr.get(0).asString();
+                if ("MULTI".equalsIgnoreCase(cmdRaw)) {
+                    if (arr.size() != 1 || inMultiBlock) {
+                        if (loadTruncated) {
+                            LOGGER.log(Level.WARNING, "Invalid MULTI frame in AOF at offset {0}; truncating tail", cmdStartOffset);
+                            if (!inMultiBlock) {
+                                lastValidOffset = cmdStartOffset;
+                            }
+                            truncatingTail = true;
+                            break;
+                        }
+                        throw new IOException("Invalid MULTI frame in AOF file at offset " + cmdStartOffset);
+                    }
+                    inMultiBlock = true;
+                    txStartOffset = cmdStartOffset;
+                    multiCommands.clear();
+                } else if ("EXEC".equalsIgnoreCase(cmdRaw)) {
+                    if (arr.size() != 1 || !inMultiBlock) {
+                        if (loadTruncated) {
+                            LOGGER.log(Level.WARNING, "Unexpected EXEC frame in AOF at offset {0}; truncating tail", cmdStartOffset);
+                            if (!inMultiBlock) {
+                                lastValidOffset = cmdStartOffset;
+                            }
+                            truncatingTail = true;
+                            break;
+                        }
+                        throw new IOException("Unexpected EXEC frame in AOF file at offset " + cmdStartOffset);
+                    }
+                    db.refreshTime();
+                    try {
+                        for (RespValue mCmd : multiCommands) {
+                            RespValue res = registry.executeForReplay(db, mCmd);
+                            if (res != null && res.getType() == RespType.ERROR) {
+                                if (!loadTruncated) {
+                                    throw new IOException("AOF replay command error inside MULTI at offset " + txStartOffset + ": " + res.asString());
+                                }
+                                LOGGER.log(Level.WARNING, "Skipping failed AOF command inside MULTI at offset {0}: {1}",
+                                        txStartOffset, LogSanitizer.sanitize(res.asString()));
+                            } else {
+                                commandsReplayed++;
+                            }
+                        }
+                    } finally {
+                        db.clearCachedTime();
+                        inMultiBlock = false;
+                        multiCommands.clear();
+                    }
+                } else if ("DISCARD".equalsIgnoreCase(cmdRaw)) {
+                    if (inMultiBlock) {
+                        inMultiBlock = false;
+                        multiCommands.clear();
+                    }
+                } else if (inMultiBlock) {
+                    multiCommands.add(cmd);
+                } else {
+                    RespValue res = registry.executeForReplay(db, cmd);
+                    if (res != null && res.getType() == RespType.ERROR) {
+                        if (!loadTruncated) {
+                            throw new IOException("AOF replay command error at offset " + cmdStartOffset + ": " + res.asString());
+                        }
+                        LOGGER.log(Level.WARNING, "Skipping failed AOF command at offset {0}: {1}",
+                                cmdStartOffset, LogSanitizer.sanitize(res.asString()));
+                    } else {
+                        commandsReplayed++;
+                    }
                 }
             }
 
@@ -184,6 +260,19 @@ public class AofManager implements AutoCloseable {
             }
         }
 
+        if (inMultiBlock) {
+            if (loadTruncated) {
+                LOGGER.log(Level.WARNING,
+                        "Unclosed MULTI block in AOF at offset {0}; discarding {1} incomplete command(s) and truncating tail",
+                        txStartOffset, multiCommands.size());
+                lastValidOffset = txStartOffset;
+                truncatingTail = true;
+                multiCommands.clear();
+            } else {
+                throw new IOException("Unclosed MULTI block in AOF file starting at offset " + txStartOffset);
+            }
+        }
+
         if (truncatingTail && lastValidOffset < channel.size()) {
             channel.truncate(lastValidOffset);
             channel.force(true);
@@ -212,20 +301,46 @@ public class AofManager implements AutoCloseable {
                 return;
             }
 
-            ByteBuffer buf = ByteBuffer.wrap(bytes);
-            while (buf.hasRemaining()) {
-                channel.write(buf);
-            }
-            dirtySinceLastSync = true;
+            long offsetBefore = channel.size();
+            channel.position(offsetBefore);
+            boolean prevDirty = dirtySinceLastSync;
+            try {
+                ByteBuffer buf = ByteBuffer.wrap(bytes);
+                while (buf.hasRemaining()) {
+                    channel.write(buf);
+                }
+                dirtySinceLastSync = true;
 
-            if (fsyncPolicy == FsyncPolicy.ALWAYS) {
-                channel.force(true);
-                dirtySinceLastSync = false;
-                lastFsyncNanos = System.nanoTime();
+                if (fsyncPolicy == FsyncPolicy.ALWAYS) {
+                    channel.force(true);
+                    dirtySinceLastSync = false;
+                    lastFsyncNanos = System.nanoTime();
+                }
+            } catch (IOException writeErr) {
+                dirtySinceLastSync = prevDirty;
+                try {
+                    channel.truncate(offsetBefore);
+                    channel.position(offsetBefore);
+                } catch (IOException rollbackErr) {
+                    writeErr.addSuppressed(rollbackErr);
+                }
+                throw writeErr;
             }
         } catch (IOException e) {
             LOGGER.log(Level.ERROR, "Failed to append to AOF file: {0}", LogSanitizer.sanitize(e.getMessage()));
+            if (fsyncPolicy == FsyncPolicy.ALWAYS) {
+                throw new IllegalStateException("AOF write/fsync failed under appendfsync=always", e);
+            }
         }
+    }
+
+    synchronized FileChannel getChannelForTest() {
+        return this.channel;
+    }
+
+    // Package-private test hook for simulating partial-write or fsync failures deterministically.
+    synchronized void setChannelForTest(FileChannel channel) {
+        this.channel = channel;
     }
 
     public void appendCommand(RespValue command) {

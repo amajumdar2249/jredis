@@ -41,8 +41,17 @@ public class RedisDb {
     private SlowLog slowLog = new SlowLog(10_000, 128);
     private IntSupplier connectedClientsSupplier = () -> 1;
     private int serverPort = 6379;
+    private boolean replaying = false;
 
     public RedisDb() {}
+
+    public boolean isReplaying() {
+        return replaying;
+    }
+
+    public void setReplaying(boolean replaying) {
+        this.replaying = replaying;
+    }
 
     /**
      * Refreshes the cached timestamp to current wall-clock time once per command or cron tick.
@@ -73,13 +82,15 @@ public class RedisDb {
             return null;
         }
 
-        long now = getCurrentTime();
-        if (obj.isExpired(now)) {
-            store.remove(key);
-            expireIndex.remove(key);
-            keyIndex.remove(key);
-            totalKeysExpired.incrementAndGet();
-            return null;
+        if (!replaying) {
+            long now = getCurrentTime();
+            if (obj.isExpired(now)) {
+                store.remove(key);
+                expireIndex.remove(key);
+                keyIndex.remove(key);
+                totalKeysExpired.incrementAndGet();
+                return null;
+            }
         }
 
         return obj;
@@ -219,6 +230,36 @@ public class RedisDb {
      */
     public ExpireIndex getKeyIndex() {
         return keyIndex;
+    }
+
+    /**
+     * Purges all expired keys from the database (e.g. immediately after AOF replay completes).
+     */
+    public int purgeAllExpired(long now) {
+        if (expireIndex.isEmpty()) {
+            return 0;
+        }
+        List<ByteArrayWrapper> expiredKeys = new ArrayList<>();
+        for (int i = 0; i < expireIndex.size(); i++) {
+            ByteArrayWrapper key = expireIndex.get(i);
+            if (key == null) continue;
+            RedisObject obj = store.get(key);
+            if (obj == null || obj.isExpired(now)) {
+                expiredKeys.add(key);
+            }
+        }
+        int purged = 0;
+        for (ByteArrayWrapper key : expiredKeys) {
+            expireIndex.remove(key);
+            RedisObject obj = store.get(key);
+            if (obj != null && obj.isExpired(now)) {
+                store.remove(key);
+                keyIndex.remove(key);
+                totalKeysExpired.incrementAndGet();
+                purged++;
+            }
+        }
+        return purged;
     }
 
     /**
