@@ -504,4 +504,30 @@ public class JRedisServerIntegrationTest {
             assertTrue(resp.startsWith("+OK\r\n-ERR Protocol error"), "Expected +OK before -ERR Protocol error, got: " + resp);
         }
     }
+
+    @Test
+    @DisplayName("Large queued replies drain intact before Protocol error closes connection")
+    void testQueuedLargeReplyDrainsBeforeProtocolError() throws Exception {
+        String bigVal = "x".repeat(512 * 1024);
+        String setCmd = "*3\r\n$3\r\nSET\r\n$6\r\nbigpe1\r\n$" + bigVal.length() + "\r\n" + bigVal + "\r\n";
+        String getCmd = "*2\r\n$3\r\nGET\r\n$6\r\nbigpe1\r\n";
+
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setReceiveBufferSize(4096);
+            socket.setSoTimeout(5000);
+            assertEquals("+OK\r\n", sendAndReceive(socket, setCmd));
+
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            byte[] batch = (getCmd + getCmd + getCmd + "$-5\r\n").getBytes(StandardCharsets.UTF_8);
+            out.write(batch);
+            out.flush();
+
+            String expectedSingle = "$" + bigVal.length() + "\r\n" + bigVal + "\r\n";
+            String expectedPrefix = expectedSingle + expectedSingle + expectedSingle + "-ERR Protocol error";
+            String resp = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(resp.startsWith(expectedPrefix),
+                    "Expected 3 intact 512KB replies followed by -ERR Protocol error, len=" + resp.length());
+        }
+    }
 }

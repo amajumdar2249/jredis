@@ -100,19 +100,7 @@ public class ClientConnection {
                         "Protocol error from client {0}: {1}",
                         LogSanitizer.sanitize(getRemoteAddressString()),
                         LogSanitizer.sanitize(e.getMessage()));
-                if (batchOut.size() > 0) {
-                    enqueueWrite(batchOut.toByteArray());
-                    if (closed) {
-                        return;
-                    }
-                }
-                // On protocol error: send -ERR Protocol error: <reason>, then CLOSE connection
-                String msg = "ERR Protocol error: " + e.getMessage();
-                byte[] errBytes = RespSerializer.serialize(RespValue.error(msg));
-                try {
-                    channel.write(ByteBuffer.wrap(errBytes));
-                } catch (IOException ignored) {}
-                close();
+                closeAfterProtocolError(batchOut, "ERR Protocol error: " + e.getMessage());
                 return;
             }
 
@@ -163,12 +151,7 @@ public class ClientConnection {
             // Buffer is completely full and could not parse a complete token: expand buffer
             long maxQueryBuf = Math.min((long) config.getMaxBulkLength() + 1024L * 1024L, 1024L * 1024L * 1024L);
             if (readBuffer.capacity() >= maxQueryBuf) {
-                String msg = "ERR Protocol error: too big inline request";
-                byte[] errBytes = RespSerializer.serialize(RespValue.error(msg));
-                try {
-                    channel.write(ByteBuffer.wrap(errBytes));
-                } catch (IOException ignored) {}
-                close();
+                closeAfterProtocolError(null, "ERR Protocol error: too big inline request");
                 return;
             }
             int newCapacity = (int) Math.min(maxQueryBuf, (long) readBuffer.capacity() * 2L);
@@ -274,6 +257,28 @@ public class ClientConnection {
 
     public void requestQuit() {
         this.quitRequested = true;
+    }
+
+    private void closeAfterProtocolError(ByteArrayOutputStream batchOut, String message) {
+        quitRequested = true;
+        if (key != null && key.isValid()) {
+            key.interestOps(key.interestOps() & ~SelectionKey.OP_READ);
+        }
+        byte[] errBytes = RespSerializer.serialize(RespValue.error(message));
+        try {
+            if (batchOut != null && batchOut.size() > 0) {
+                batchOut.write(errBytes);
+                enqueueWrite(batchOut.toByteArray());
+            } else {
+                enqueueWrite(errBytes);
+            }
+        } catch (IOException ignored) {
+            close();
+        } finally {
+            if (!closed && writeQueue.isEmpty()) {
+                close();
+            }
+        }
     }
 
     public void close() {
