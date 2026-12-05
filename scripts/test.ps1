@@ -7,7 +7,7 @@ Write-Host "=============================================" -ForegroundColor Cyan
 Write-Host " 1. Running JUnit 5 Unit & Integration Tests " -ForegroundColor Cyan
 Write-Host "=============================================" -ForegroundColor Cyan
 
-& "$rootDir\gradlew.bat" test jar
+& "$rootDir\gradlew.bat" test jar --no-daemon
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "`n=============================================" -ForegroundColor Cyan

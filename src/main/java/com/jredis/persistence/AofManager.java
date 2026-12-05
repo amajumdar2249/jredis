@@ -38,13 +38,16 @@ public class AofManager implements AutoCloseable {
         NO;
 
         public static FsyncPolicy parse(String value) {
-            if (value == null) {
-                return EVERYSEC;
+            if (value == null || value.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Invalid appendfsync policy: null/blank (expected always, everysec, or no)");
             }
             return switch (value.trim().toLowerCase(Locale.ROOT)) {
                 case "always" -> ALWAYS;
+                case "everysec" -> EVERYSEC;
                 case "no" -> NO;
-                default -> EVERYSEC;
+                default -> throw new IllegalArgumentException(
+                        "Invalid appendfsync policy: '" + value + "' (expected always, everysec, or no)");
             };
         }
     }

@@ -20,5 +20,5 @@ EXPOSE 6379
 
 # Enable Java 25 Compact Object Headers (JEP 519) for reduced memory footprint per Redis key/object.
 # In container, bind 0.0.0.0 so host port mapping works; disable protected mode for Docker bridge network.
-ENTRYPOINT ["java", "-XX:+UseCompactObjectHeaders", "-jar", "/app/jredis.jar"]
-CMD ["--host", "0.0.0.0", "--protected-mode", "no"]
+ENTRYPOINT ["java", "-XX:+UseCompactObjectHeaders", "-jar", "/app/jredis.jar", "--host", "0.0.0.0", "--protected-mode", "no"]
+CMD []

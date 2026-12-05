@@ -3,6 +3,8 @@ package com.jredis.config;
 import com.jredis.persistence.AofManager;
 import com.jredis.util.RedisNumbers;
 
+import java.util.Locale;
+
 /**
  * Server configuration for jredis instance.
  */
@@ -38,46 +40,111 @@ public class ServerConfig {
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
-            if (("-p".equalsIgnoreCase(arg) || "--port".equalsIgnoreCase(arg) || "port".equalsIgnoreCase(arg)) && i + 1 < args.length) {
-                try {
-                    config.setPort(RedisNumbers.parseStrictInt(args[++i]));
-                } catch (NumberFormatException ignored) {}
-            } else if (("-h".equalsIgnoreCase(arg) || "--host".equalsIgnoreCase(arg) || "bind".equalsIgnoreCase(arg)) && i + 1 < args.length) {
-                config.setHost(args[++i]);
-            } else if ("--maxclients".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                try {
-                    config.setMaxClients(RedisNumbers.parseStrictInt(args[++i]));
-                } catch (NumberFormatException ignored) {}
-            } else if (("--timeout".equalsIgnoreCase(arg) || "-t".equalsIgnoreCase(arg)) && i + 1 < args.length) {
-                try {
-                    config.setIdleTimeoutSeconds(RedisNumbers.parseStrictLong(args[++i]));
-                } catch (NumberFormatException ignored) {}
-            } else if ("--protected-mode".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                String val = args[++i];
-                config.setProtectedMode("yes".equalsIgnoreCase(val) || "true".equalsIgnoreCase(val));
-            } else if ("--appendonly".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                String val = args[++i];
-                config.setAppendOnly("yes".equalsIgnoreCase(val) || "true".equalsIgnoreCase(val));
-            } else if ("--appendfilename".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                config.setAppendFilename(args[++i]);
-            } else if ("--appendfsync".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                config.setAppendFsync(AofManager.FsyncPolicy.parse(args[++i]));
-            } else if ("--dir".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                config.setDir(args[++i]);
-            } else if ("--aof-load-truncated".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                String val = args[++i];
-                config.setAofLoadTruncated("yes".equalsIgnoreCase(val) || "true".equalsIgnoreCase(val));
-            } else if ("--slowlog-log-slower-than".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                try {
-                    config.setSlowlogLogSlowerThan(RedisNumbers.parseStrictLong(args[++i]));
-                } catch (NumberFormatException ignored) {}
-            } else if ("--slowlog-max-len".equalsIgnoreCase(arg) && i + 1 < args.length) {
-                try {
-                    config.setSlowlogMaxLen(RedisNumbers.parseStrictInt(args[++i]));
-                } catch (NumberFormatException ignored) {}
+            if (arg == null) {
+                throw new IllegalArgumentException("CLI argument cannot be null");
+            }
+            if ("-p".equalsIgnoreCase(arg) || "--port".equalsIgnoreCase(arg) || "port".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                int port = parseIntOption(arg, val);
+                if (port < 0 || port > 65535) {
+                    throw new IllegalArgumentException("Port must be between 0 and 65535, got: " + port);
+                }
+                config.setPort(port);
+            } else if ("-h".equalsIgnoreCase(arg) || "--host".equalsIgnoreCase(arg) || "bind".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                if (val.isBlank()) {
+                    throw new IllegalArgumentException("Host value for " + arg + " cannot be blank");
+                }
+                config.setHost(val);
+            } else if ("--maxclients".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                int maxClients = parseIntOption(arg, val);
+                if (maxClients < 1) {
+                    throw new IllegalArgumentException("--maxclients must be >= 1, got: " + maxClients);
+                }
+                config.setMaxClients(maxClients);
+            } else if ("--timeout".equalsIgnoreCase(arg) || "-t".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                long timeout = parseLongOption(arg, val);
+                if (timeout < 0) {
+                    throw new IllegalArgumentException("Timeout for " + arg + " must be >= 0, got: " + timeout);
+                }
+                config.setIdleTimeoutSeconds(timeout);
+            } else if ("--protected-mode".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                config.setProtectedMode(parseBooleanFlag(arg, val));
+            } else if ("--appendonly".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                config.setAppendOnly(parseBooleanFlag(arg, val));
+            } else if ("--appendfilename".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                if (val.isBlank()) {
+                    throw new IllegalArgumentException("--appendfilename cannot be blank");
+                }
+                config.setAppendFilename(val);
+            } else if ("--appendfsync".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                config.setAppendFsync(AofManager.FsyncPolicy.parse(val));
+            } else if ("--dir".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                if (val.isBlank()) {
+                    throw new IllegalArgumentException("--dir cannot be blank");
+                }
+                config.setDir(val);
+            } else if ("--aof-load-truncated".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                config.setAofLoadTruncated(parseBooleanFlag(arg, val));
+            } else if ("--slowlog-log-slower-than".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                long slowerThan = parseLongOption(arg, val);
+                if (slowerThan < -1) {
+                    throw new IllegalArgumentException("--slowlog-log-slower-than must be >= -1, got: " + slowerThan);
+                }
+                config.setSlowlogLogSlowerThan(slowerThan);
+            } else if ("--slowlog-max-len".equalsIgnoreCase(arg)) {
+                String val = requireValue(args, ++i, arg);
+                int maxLen = parseIntOption(arg, val);
+                if (maxLen < 0) {
+                    throw new IllegalArgumentException("--slowlog-max-len must be >= 0, got: " + maxLen);
+                }
+                config.setSlowlogMaxLen(maxLen);
+            } else {
+                throw new IllegalArgumentException("Unknown CLI option: " + arg);
             }
         }
         return config;
+    }
+
+    private static String requireValue(String[] args, int valueIdx, String flag) {
+        if (valueIdx >= args.length || args[valueIdx] == null) {
+            throw new IllegalArgumentException("Missing value for option: " + flag);
+        }
+        return args[valueIdx];
+    }
+
+    private static int parseIntOption(String flag, String value) {
+        try {
+            return RedisNumbers.parseStrictInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid integer value for " + flag + ": '" + value + "'", e);
+        }
+    }
+
+    private static long parseLongOption(String flag, String value) {
+        try {
+            return RedisNumbers.parseStrictLong(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid integer value for " + flag + ": '" + value + "'", e);
+        }
+    }
+
+    private static boolean parseBooleanFlag(String flag, String value) {
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "yes", "true" -> true;
+            case "no", "false" -> false;
+            default -> throw new IllegalArgumentException(
+                    "Invalid boolean value for " + flag + ": '" + value + "' (expected yes/no or true/false)");
+        };
     }
 
     public String getHost() {

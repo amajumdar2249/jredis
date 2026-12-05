@@ -177,6 +177,8 @@ def run_tests():
     assert_eq(c.cmd("PING", "hello"), ("bulk_string", "hello"), "PING with message")
     assert_eq(c.cmd("ECHO", "hello world"), ("bulk_string", "hello world"), "ECHO message")
     assert_eq(c.cmd("FLUSHDB"), ("simple_string", "OK"), "FLUSHDB")
+    assert_eq(c.cmd("FLUSHDB", "ASYNC"), ("simple_string", "OK"), "FLUSHDB ASYNC")
+    assert_eq(c.cmd("FLUSHDB", "INVALID")[0], "error", "FLUSHDB invalid option rejected")
     assert_eq(c.cmd("DBSIZE"), ("integer", 0), "DBSIZE after flush")
     info_type, info_val = c.cmd("INFO")
     assert_eq(info_type, "bulk_string", "INFO returns bulk string")
@@ -184,7 +186,7 @@ def run_tests():
 
     cfg_type, cfg_val = c.cmd("CONFIG", "GET", "port")
     assert_eq(cfg_type, "array", "CONFIG GET returns array")
-    assert_eq(cfg_val[1], ("bulk_string", "6379"), "CONFIG GET port value")
+    assert_eq(cfg_val[1], ("bulk_string", str(TEST_PORT)), "CONFIG GET port value")
 
     print("\n--- 2. String Commands ---")
     assert_eq(c.cmd("SET", "foo", "bar"), ("simple_string", "OK"), "SET basic")
@@ -384,7 +386,6 @@ def run_tests():
     err_overflow = c.cmd("EXPIRE", "overflow_e2e", "9223372036854775807")
     assert_eq(err_overflow[0], "error", "EXPIRE with overflow responds with error")
     assert "invalid expire time" in err_overflow[1], "Error message indicates invalid expire time"
-    attack_client.close()
 
     # Protocol error closes connection
     proto_client = RedisClient()
@@ -531,6 +532,7 @@ def run_tests():
 
 def main():
     proc = None
+    success = False
     try:
         proc = start_server()
         success = run_tests()
@@ -544,6 +546,15 @@ def main():
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
+            if not success:
+                try:
+                    stdout, stderr = proc.communicate(timeout=2)
+                    if stdout:
+                        print("[!] Server stdout:\n", stdout.decode(errors="replace"), file=sys.stderr)
+                    if stderr:
+                        print("[!] Server stderr:\n", stderr.decode(errors="replace"), file=sys.stderr)
+                except Exception:
+                    pass
             print("[*] Server terminated.")
 
 

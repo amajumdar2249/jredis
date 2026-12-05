@@ -164,6 +164,12 @@ public class ServerCommands {
         if (args.size() > 2) {
             return RespValue.error("ERR wrong number of arguments for 'flushdb' command");
         }
+        if (args.size() == 2) {
+            String mode = args.get(1).asString();
+            if (mode == null || (!"ASYNC".equalsIgnoreCase(mode) && !"SYNC".equalsIgnoreCase(mode))) {
+                return RespValue.error("ERR syntax error");
+            }
+        }
         db.flushDb();
         return RespValue.ok();
     }
@@ -229,9 +235,13 @@ public class ServerCommands {
     }
 
     public static RespValue config(ClientConnection client, RedisDb db, List<RespValue> args) {
-        if (args.size() >= 3 && "GET".equalsIgnoreCase(args.get(1).asString())) {
+        if (args.size() >= 2 && "GET".equalsIgnoreCase(args.get(1).asString())) {
+            if (args.size() != 3) {
+                return RespValue.error("ERR wrong number of arguments for 'config|get' command");
+            }
             ServerConfig cfg = client != null ? client.getConfig() : null;
             int maxClients = cfg != null ? cfg.getMaxClients() : 10000;
+            String portStr = Integer.toString(db.getServerPort());
             String appendOnly = (cfg != null && cfg.isAppendOnly()) ? "yes" : "no";
             String appendFsync = cfg != null ? cfg.getAppendFsync().name().toLowerCase(Locale.ROOT) : "everysec";
             long slowSlowerThan = cfg != null ? cfg.getSlowlogLogSlowerThan() : db.getSlowLog().getThresholdMicros();
@@ -244,7 +254,7 @@ public class ServerCommands {
             List<RespValue> result = new ArrayList<>();
             if ("*".equals(param)) {
                 result.add(RespValue.bulkString("port"));
-                result.add(RespValue.bulkString("6379"));
+                result.add(RespValue.bulkString(portStr));
                 result.add(RespValue.bulkString("databases"));
                 result.add(RespValue.bulkString("16"));
                 result.add(RespValue.bulkString("maxclients"));
@@ -259,7 +269,7 @@ public class ServerCommands {
                 result.add(RespValue.bulkString(Integer.toString(slowMaxLen)));
             } else if ("port".equalsIgnoreCase(param)) {
                 result.add(RespValue.bulkString("port"));
-                result.add(RespValue.bulkString("6379"));
+                result.add(RespValue.bulkString(portStr));
             } else if ("databases".equalsIgnoreCase(param)) {
                 result.add(RespValue.bulkString("databases"));
                 result.add(RespValue.bulkString("16"));

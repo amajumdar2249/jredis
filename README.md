@@ -40,8 +40,8 @@ flowchart LR
 ## Quickstart
 
 ```bash
-./gradlew test        # unit + integration tests (88 JUnit 5 tests)
-python tests/integration_test.py # E2E socket tests (127 assertions)
+./gradlew test        # unit + integration tests (95 JUnit 5 tests)
+python tests/integration_test.py # E2E socket tests (129 assertions)
 ./gradlew run         # starts on 127.0.0.1:6379
 ./gradlew generateCommandDocs    # regenerates docs/COMMANDS.md
 ```

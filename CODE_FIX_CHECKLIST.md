@@ -16,7 +16,7 @@
 
 ## 2. Docker & Container Production Networking
 - [x] **Container Bind & Protected Mode Defaults**:
-  - Container binds `0.0.0.0` (not `127.0.0.1`) so Docker host port-mapping (`-p 6379:6379`) works out of the box.
+  - Container binds `0.0.0.0` (not `127.0.0.1`) so loopback Docker port-mapping (`-p 127.0.0.1:6379:6379`) works out of the box without exposing host network interfaces.
   - Set `--protected-mode no` default for Docker runtime.
 - [x] **Multi-Stage Secure Dockerfile & Context Hygiene**:
   - Stage 1: `eclipse-temurin:25-jdk-noble` builds fixed `jredis.jar` using Gradle 9.9.2.

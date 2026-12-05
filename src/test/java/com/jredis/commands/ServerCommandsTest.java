@@ -90,6 +90,17 @@ public class ServerCommandsTest {
 
         execute("FLUSHDB");
         assertEquals(0L, execute("DBSIZE").asLong());
+
+        execute("SET", "k3", "v3");
+        assertEquals("OK", execute("FLUSHDB", "ASYNC").asString());
+        assertEquals(0L, execute("DBSIZE").asLong());
+
+        execute("SET", "k4", "v4");
+        assertEquals("OK", execute("FLUSHDB", "sync").asString());
+        assertEquals(0L, execute("DBSIZE").asLong());
+
+        assertEquals(RespType.ERROR, execute("FLUSHDB", "INVALID").getType());
+        assertEquals(RespType.ERROR, execute("FLUSHDB", "ASYNC", "EXTRA").getType());
     }
 
     @Test
@@ -116,15 +127,20 @@ public class ServerCommandsTest {
         assertTrue(infoText.contains("keyspace_misses:"));
         assertTrue(infoText.contains("instantaneous_ops_per_sec:"));
 
+        db.setServerPort(6399);
         RespValue configPort = execute("CONFIG", "GET", "port");
         assertEquals(RespType.ARRAY, configPort.getType());
         assertEquals(2, configPort.asArray().size());
         assertEquals("port", configPort.asArray().get(0).asString());
-        assertEquals("6379", configPort.asArray().get(1).asString());
+        assertEquals("6399", configPort.asArray().get(1).asString());
 
         RespValue configStar = execute("CONFIG", "GET", "*");
         assertEquals(RespType.ARRAY, configStar.getType());
         assertTrue(configStar.asArray().size() >= 6);
+        assertEquals("6399", configStar.asArray().get(1).asString());
+
+        assertEquals(RespType.ERROR, execute("CONFIG", "GET").getType());
+        assertEquals(RespType.ERROR, execute("CONFIG", "GET", "port", "extra").getType());
 
         RespValue invalidConfig = execute("CONFIG", "SET", "foo", "bar");
         assertEquals(RespType.ERROR, invalidConfig.getType());

@@ -29,7 +29,16 @@ public class Main {
     public static void main(String[] args) {
         System.out.println(BANNER);
 
-        ServerConfig config = ServerConfig.parse(args);
+        ServerConfig config;
+        try {
+            config = ServerConfig.parse(args);
+        } catch (IllegalArgumentException e) {
+            String sanitized = LogSanitizer.sanitize(e.getMessage());
+            LOGGER.log(Level.ERROR, "Invalid server configuration: {0}", sanitized);
+            System.err.println("Error: " + sanitized);
+            System.exit(1);
+            return;
+        }
         JRedisServer server = new JRedisServer(config);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
