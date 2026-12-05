@@ -10,6 +10,7 @@ import com.jredis.util.RedisNumbers;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Handlers for Redis string commands.
@@ -39,7 +40,7 @@ public class StringCommands {
             if (rawOpt == null) {
                 return RespValue.error("ERR syntax error");
             }
-            String opt = rawOpt.toUpperCase();
+            String opt = rawOpt.toUpperCase(Locale.ROOT);
             switch (opt) {
                 case "EX":
                     if (hasExpiryOption || keepTtl) return RespValue.error("ERR syntax error");

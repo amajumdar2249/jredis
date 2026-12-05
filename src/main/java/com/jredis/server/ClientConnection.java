@@ -28,6 +28,7 @@ public class ClientConnection {
     private static final Logger LOGGER = System.getLogger(ClientConnection.class.getName());
     private static final int INITIAL_READ_BUFFER_SIZE = 64 * 1024;
     private static final int MAX_GATHERING_BATCH = 64;
+    private static final int BATCH_FLUSH_THRESHOLD = 64 * 1024;
 
     private final SocketChannel channel;
     private final SelectionKey key;
@@ -64,6 +65,9 @@ public class ClientConnection {
      * Reads available bytes from the socket channel and executes parsed commands.
      */
     public void handleRead() throws IOException {
+        if (closed || quitRequested) {
+            return;
+        }
         lastActiveTimeMillis = System.currentTimeMillis();
 
         int bytesRead;
@@ -96,6 +100,12 @@ public class ClientConnection {
                         "Protocol error from client {0}: {1}",
                         LogSanitizer.sanitize(getRemoteAddressString()),
                         LogSanitizer.sanitize(e.getMessage()));
+                if (batchOut.size() > 0) {
+                    enqueueWrite(batchOut.toByteArray());
+                    if (closed) {
+                        return;
+                    }
+                }
                 // On protocol error: send -ERR Protocol error: <reason>, then CLOSE connection
                 String msg = "ERR Protocol error: " + e.getMessage();
                 byte[] errBytes = RespSerializer.serialize(RespValue.error(msg));
@@ -120,9 +130,19 @@ public class ClientConnection {
             if (response != null) {
                 byte[] respBytes = RespSerializer.serialize(response);
                 batchOut.write(respBytes);
+                if (batchOut.size() >= BATCH_FLUSH_THRESHOLD) {
+                    enqueueWrite(batchOut.toByteArray());
+                    batchOut.reset();
+                    if (closed) {
+                        return;
+                    }
+                }
             }
 
             if (quitRequested) {
+                if (key != null && key.isValid()) {
+                    key.interestOps(key.interestOps() & ~SelectionKey.OP_READ);
+                }
                 break;
             }
         }

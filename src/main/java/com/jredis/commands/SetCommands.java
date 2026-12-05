@@ -12,6 +12,7 @@ import com.jredis.util.RedisNumbers;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -154,7 +155,7 @@ public class SetCommands {
             if (opt == null) {
                 return RespValue.error("ERR syntax error");
             }
-            switch (opt.toUpperCase()) {
+            switch (opt.toUpperCase(Locale.ROOT)) {
                 case "MATCH":
                     if (++i >= args.size() || args.get(i).isNull()) {
                         return RespValue.error("ERR syntax error");

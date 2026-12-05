@@ -62,5 +62,13 @@ public class GlobMatcherTest {
         // Exceeding tiny step cap returns false safely
         assertFalse(GlobMatcher.matches("*z".getBytes(StandardCharsets.US_ASCII),
                 "aaaaaaaaaaaz".getBytes(StandardCharsets.US_ASCII), 5));
+
+        // Character class scanning must also respect DEFAULT_MAX_STEPS to block event-loop ReDoS
+        String hugeBracket = "*[" + "a".repeat(20_000) + "]b";
+        String input = "a".repeat(200);
+        long start = System.nanoTime();
+        assertFalse(GlobMatcher.matches(hugeBracket, input));
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        assertTrue(elapsedMs < 200, "Character class step guard must return quickly, took " + elapsedMs + "ms");
     }
 }

@@ -39,10 +39,10 @@ public final class GlobMatcher {
         int t = 0;
         int starPat = -1;
         int starText = -1;
-        int steps = 0;
+        int[] steps = {0};
 
         while (t < tLen) {
-            if (++steps > maxSteps) {
+            if (++steps[0] > maxSteps) {
                 return false;
             }
 
@@ -76,9 +76,16 @@ public final class GlobMatcher {
                         continue;
                     }
                 } else if (pc == '[') {
-                    int closeIdx = findClosingBracket(pattern, p + 1);
+                    int closeIdx = findClosingBracket(pattern, p + 1, steps, maxSteps);
+                    if (steps[0] > maxSteps) {
+                        return false;
+                    }
                     if (closeIdx != -1) {
-                        if (matchesCharClass(pattern, p + 1, closeIdx, text[t])) {
+                        boolean classMatch = matchesCharClass(pattern, p + 1, closeIdx, text[t], steps, maxSteps);
+                        if (steps[0] > maxSteps) {
+                            return false;
+                        }
+                        if (classMatch) {
                             p = closeIdx + 1;
                             t++;
                             continue;
@@ -111,7 +118,7 @@ public final class GlobMatcher {
         return p == pLen;
     }
 
-    private static int findClosingBracket(byte[] pattern, int start) {
+    private static int findClosingBracket(byte[] pattern, int start, int[] steps, int maxSteps) {
         int i = start;
         if (i < pattern.length && (pattern[i] == '^' || pattern[i] == '!')) {
             i++;
@@ -121,6 +128,9 @@ public final class GlobMatcher {
             i++;
         }
         while (i < pattern.length) {
+            if (++steps[0] > maxSteps) {
+                return -1;
+            }
             if (pattern[i] == '\\' && i + 1 < pattern.length) {
                 i += 2;
                 continue;
@@ -133,7 +143,7 @@ public final class GlobMatcher {
         return -1;
     }
 
-    private static boolean matchesCharClass(byte[] pattern, int start, int end, byte ch) {
+    private static boolean matchesCharClass(byte[] pattern, int start, int end, byte ch, int[] steps, int maxSteps) {
         boolean negate = false;
         int i = start;
         if (i < end && (pattern[i] == '^' || pattern[i] == '!')) {
@@ -145,6 +155,9 @@ public final class GlobMatcher {
         boolean matched = false;
 
         while (i < end) {
+            if (++steps[0] > maxSteps) {
+                return false;
+            }
             int c1;
             if (pattern[i] == '\\' && i + 1 < end) {
                 c1 = pattern[i + 1] & 0xFF;

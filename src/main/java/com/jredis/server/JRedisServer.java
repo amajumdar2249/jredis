@@ -209,27 +209,41 @@ public class JRedisServer {
             return;
         }
 
-        // maxclients limit check
-        if (getConnectedClientCount() >= config.getMaxClients()) {
-            ByteBuffer err = ByteBuffer.wrap("-ERR max number of clients reached\r\n".getBytes(StandardCharsets.US_ASCII));
-            client.write(err);
-            client.close();
-            return;
-        }
+        SelectionKey clientKey = null;
+        try {
+            // maxclients limit check
+            if (getConnectedClientCount() >= config.getMaxClients()) {
+                ByteBuffer err = ByteBuffer.wrap("-ERR max number of clients reached\r\n".getBytes(StandardCharsets.US_ASCII));
+                client.write(err);
+                client.close();
+                return;
+            }
 
-        // Protected mode check
-        if (config.isProtectedMode() && !client.socket().getInetAddress().isLoopbackAddress()) {
-            ByteBuffer err = ByteBuffer.wrap("-DENIED Redis is running in protected mode\r\n".getBytes(StandardCharsets.US_ASCII));
-            client.write(err);
-            client.close();
-            return;
-        }
+            // Protected mode check
+            var remoteAddr = client.socket().getInetAddress();
+            boolean isLoopback = remoteAddr != null && remoteAddr.isLoopbackAddress();
+            if (config.isProtectedMode() && !isLoopback) {
+                ByteBuffer err = ByteBuffer.wrap("-DENIED Redis is running in protected mode\r\n".getBytes(StandardCharsets.US_ASCII));
+                client.write(err);
+                client.close();
+                return;
+            }
 
-        client.configureBlocking(false);
-        client.setOption(StandardSocketOptions.TCP_NODELAY, true);
-        SelectionKey clientKey = client.register(selector, SelectionKey.OP_READ);
-        ClientConnection conn = new ClientConnection(client, clientKey, registry, db, config);
-        clientKey.attach(conn);
+            client.configureBlocking(false);
+            client.setOption(StandardSocketOptions.TCP_NODELAY, true);
+            clientKey = client.register(selector, SelectionKey.OP_READ);
+            ClientConnection conn = new ClientConnection(client, clientKey, registry, db, config);
+            clientKey.attach(conn);
+        } catch (IOException | RuntimeException e) {
+            if (clientKey != null) {
+                clientKey.cancel();
+            }
+            try {
+                if (client.isOpen()) {
+                    client.close();
+                }
+            } catch (IOException ignored) {}
+        }
     }
 
     public int getConnectedClientCount() {
@@ -258,11 +272,15 @@ public class JRedisServer {
 
         if (eventLoopThread != null && Thread.currentThread() != eventLoopThread) {
             try {
-                eventLoopThread.join(2000);
+                eventLoopThread.join(5000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            if (eventLoopThread.isAlive()) {
+                LOGGER.log(Level.WARNING, "Event loop thread did not terminate within timeout; forcing channel cleanup");
+            }
         }
+        eventLoopThread = null;
 
         if (selector != null && selector.isOpen()) {
             for (SelectionKey key : selector.keys()) {

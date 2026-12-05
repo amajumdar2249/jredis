@@ -13,6 +13,7 @@ import com.jredis.util.RedisNumbers;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Handlers for key expiration, inspection, pattern search, and cursor pagination commands.
@@ -248,7 +249,7 @@ public class KeyCommands {
             if (opt == null) {
                 return RespValue.error("ERR syntax error");
             }
-            switch (opt.toUpperCase()) {
+            switch (opt.toUpperCase(Locale.ROOT)) {
                 case "MATCH":
                     if (++i >= args.size() || args.get(i).isNull()) {
                         return RespValue.error("ERR syntax error");
@@ -272,7 +273,7 @@ public class KeyCommands {
                     if (++i >= args.size() || args.get(i).isNull()) {
                         return RespValue.error("ERR syntax error");
                     }
-                    typeFilter = args.get(i).asString().toLowerCase();
+                    typeFilter = args.get(i).asString().toLowerCase(Locale.ROOT);
                     break;
                 default:
                     return RespValue.error("ERR syntax error");

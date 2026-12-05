@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Append-Only File (AOF) persistence manager for jredis.
@@ -38,7 +39,7 @@ public class AofManager implements AutoCloseable {
             if (value == null) {
                 return EVERYSEC;
             }
-            return switch (value.trim().toLowerCase()) {
+            return switch (value.trim().toLowerCase(Locale.ROOT)) {
                 case "always" -> ALWAYS;
                 case "no" -> NO;
                 default -> EVERYSEC;

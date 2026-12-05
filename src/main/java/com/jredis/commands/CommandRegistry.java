@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -125,7 +126,7 @@ public class CommandRegistry {
     }
 
     public void register(String name, int minArgs, int maxArgs, String category, String syntax, String summary, boolean writeCommand, CommandHandler handler) {
-        String upper = name.toUpperCase();
+        String upper = name.toUpperCase(Locale.ROOT);
         registry.put(upper, new CommandMeta(upper, minArgs, maxArgs, category, syntax, summary, writeCommand, handler));
     }
 
@@ -149,7 +150,7 @@ public class CommandRegistry {
             }
             return RespValue.error("ERR invalid command name");
         }
-        String cmdUpper = cmdRaw.toUpperCase();
+        String cmdUpper = cmdRaw.toUpperCase(Locale.ROOT);
 
         // Handle transaction control commands
         switch (cmdUpper) {
@@ -175,7 +176,7 @@ public class CommandRegistry {
         if (client != null && client.isInMulti() && !"QUIT".equals(cmdUpper)) {
             if (!meta.hasValidArity(args.size())) {
                 client.markMultiDirty();
-                return RespValue.error("ERR wrong number of arguments for '" + cmdUpper.toLowerCase() + "' command");
+                return RespValue.error("ERR wrong number of arguments for '" + cmdUpper.toLowerCase(Locale.ROOT) + "' command");
             }
             client.queueTransactionCommand(command);
             return RespValue.simpleString("QUEUED");
@@ -196,7 +197,7 @@ public class CommandRegistry {
         if (cmdRaw == null) {
             return RespValue.error("ERR invalid command name");
         }
-        String cmdUpper = cmdRaw.toUpperCase();
+        String cmdUpper = cmdRaw.toUpperCase(Locale.ROOT);
         CommandMeta meta = registry.get(cmdUpper);
         if (meta == null || meta.handler() == null) {
             return RespValue.error("ERR unknown command '" + LogSanitizer.sanitize(cmdRaw) + "'");
@@ -251,7 +252,7 @@ public class CommandRegistry {
         try {
             for (RespValue qCmd : queued) {
                 List<RespValue> qArgs = qCmd.asArray();
-                String qName = qArgs.get(0).asString().toUpperCase();
+                String qName = qArgs.get(0).asString().toUpperCase(Locale.ROOT);
                 CommandMeta meta = registry.get(qName);
                 if (meta == null || meta.handler() == null) {
                     results.add(RespValue.error("ERR unknown command '" + qArgs.get(0).asString() + "'"));
@@ -332,8 +333,22 @@ public class CommandRegistry {
             return;
         }
         List<String> strArgs = new ArrayList<>(args.size());
-        for (RespValue v : args) {
-            strArgs.add(v.asString());
+        boolean redactHelloAuth = "HELLO".equals(cmdUpper);
+        boolean redactRemaining = false;
+        for (int i = 0; i < args.size(); i++) {
+            String raw = args.get(i).asString();
+            if (redactHelloAuth) {
+                if (redactRemaining) {
+                    strArgs.add("***");
+                    continue;
+                }
+                if (i >= 2 && "AUTH".equalsIgnoreCase(raw)) {
+                    strArgs.add("AUTH");
+                    redactRemaining = true;
+                    continue;
+                }
+            }
+            strArgs.add(raw);
         }
         String addr = client != null ? client.getRemoteAddressString() : "";
         String name = client != null ? client.getName() : "";

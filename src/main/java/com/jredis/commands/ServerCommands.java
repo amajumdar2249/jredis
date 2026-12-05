@@ -10,6 +10,7 @@ import com.jredis.util.RedisNumbers;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Server management, utility, observability, and modern client handshake commands.
@@ -82,7 +83,7 @@ public class ServerCommands {
         if (rawSub == null) {
             return RespValue.error("ERR syntax error");
         }
-        String sub = rawSub.toUpperCase();
+        String sub = rawSub.toUpperCase(Locale.ROOT);
         switch (sub) {
             case "SETNAME":
                 if (args.size() != 3 || args.get(2).isNull()) {
@@ -176,7 +177,7 @@ public class ServerCommands {
         if (rawSub == null) {
             return RespValue.error("ERR unknown subcommand or wrong number of arguments for 'slowlog' command");
         }
-        String sub = rawSub.toUpperCase();
+        String sub = rawSub.toUpperCase(Locale.ROOT);
         switch (sub) {
             case "GET": {
                 if (args.size() > 3) {
@@ -232,7 +233,7 @@ public class ServerCommands {
             ServerConfig cfg = client != null ? client.getConfig() : null;
             int maxClients = cfg != null ? cfg.getMaxClients() : 10000;
             String appendOnly = (cfg != null && cfg.isAppendOnly()) ? "yes" : "no";
-            String appendFsync = cfg != null ? cfg.getAppendFsync().name().toLowerCase() : "everysec";
+            String appendFsync = cfg != null ? cfg.getAppendFsync().name().toLowerCase(Locale.ROOT) : "everysec";
             long slowSlowerThan = cfg != null ? cfg.getSlowlogLogSlowerThan() : db.getSlowLog().getThresholdMicros();
             int slowMaxLen = cfg != null ? cfg.getSlowlogMaxLen() : db.getSlowLog().getMaxLen();
 

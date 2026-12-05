@@ -51,6 +51,27 @@ public class SlowLogAndJfrTest {
         SlowLog disabled = new SlowLog(-1, 10);
         disabled.recordIfSlow(999_999, List.of("PING"), "127.0.0.1:1234", "");
         assertEquals(0, disabled.len());
+
+        // HELLO ... AUTH credentials are redacted in SlowLog, and Locale.ROOT handles Turkish 'i'
+        var prevLocale = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"));
+            registry.execute(null, db, RespValue.array(
+                    RespValue.bulkString("hello"),
+                    RespValue.bulkString("2"),
+                    RespValue.bulkString("AUTH"),
+                    RespValue.bulkString("alice"),
+                    RespValue.bulkString("supersecret-token")
+            ));
+            assertEquals(1L, registry.execute(null, db, RespValue.array(RespValue.bulkString("incr"), RespValue.bulkString("trkey"))).asLong());
+        } finally {
+            java.util.Locale.setDefault(prevLocale);
+        }
+
+        List<RespValue> afterEntries = registry.execute(null, db, RespValue.array(RespValue.bulkString("SLOWLOG"), RespValue.bulkString("GET"), RespValue.bulkString("5"))).asArray();
+        String joined = afterEntries.toString();
+        assertFalse(joined.contains("supersecret-token"), "HELLO AUTH password must be redacted from SLOWLOG");
+        assertTrue(joined.contains("***"), "Redacted marker expected for HELLO AUTH arguments");
     }
 
     @Test

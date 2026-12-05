@@ -487,4 +487,21 @@ public class JRedisServerIntegrationTest {
             assertEquals("$-1\r\n", sendAndReceive(socket, "*2\r\n$3\r\nGET\r\n$7\r\nnulltxk\r\n"));
         }
     }
+
+    @Test
+    @DisplayName("Valid pipelined command before malformed frame flushes its reply before Protocol error close")
+    void testValidCommandReplyFlushedBeforeProtocolError() throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(3000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+
+            out.write("*3\r\n$3\r\nSET\r\n$8\r\nbeforePE\r\n$2\r\nok\r\n$-5\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            byte[] all = in.readAllBytes();
+            String resp = new String(all, StandardCharsets.UTF_8);
+            assertTrue(resp.startsWith("+OK\r\n-ERR Protocol error"), "Expected +OK before -ERR Protocol error, got: " + resp);
+        }
+    }
 }

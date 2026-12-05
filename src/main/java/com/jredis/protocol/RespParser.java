@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * High-performance streaming parser for the RESP2 (REdis Serialization Protocol)
@@ -179,7 +180,7 @@ public final class RespParser {
 
     private static RespValue parseInlineCommand(ByteBuffer buf, int mark, int maxInlineLength) throws IncompletePacketException {
         String line = readLine(buf, maxInlineLength);
-        String upper = line.trim().toUpperCase();
+        String upper = line.trim().toUpperCase(Locale.ROOT);
         if (upper.startsWith("POST ") || upper.startsWith("POST\t") || upper.contains("HOST:")) {
             throw new ProtocolException("unhandled request route");
         }
